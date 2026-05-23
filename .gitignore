@@ -26,6 +26,9 @@ yarn-error.log*
 lerna-debug.log*
 *.log
 
+# Documentation
+docs/
+
 # Editor directories and files
 .idea/
 .vscode/
