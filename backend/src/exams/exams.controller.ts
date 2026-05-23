@@ -37,4 +37,13 @@ export class ExamsController {
   ) {
     return this.examsService.getExamDetailsForEducator(id, user.sub);
   }
+
+  @Get(':id/sessions')
+  @Roles(Role.EDUCATOR)
+  async getExamSessions(
+    @Param('id') id: string,
+    @ReqUser() user: AuthenticatedUser,
+  ) {
+    return this.examsService.getExamSessions(id, user.sub);
+  }
 }

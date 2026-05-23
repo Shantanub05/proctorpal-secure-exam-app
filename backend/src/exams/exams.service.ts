@@ -72,4 +72,35 @@ export class ExamsService {
     }
     return exam;
   }
+
+  async getExamSessions(examId: string, educatorId: string) {
+    const exam = await this.prisma.exam.findFirst({
+      where: { id: examId, educatorId },
+    });
+
+    if (!exam) {
+      throw new NotFoundException('Exam not found or you are not authorized to view its sessions');
+    }
+
+    return this.prisma.examSession.findMany({
+      where: { examId },
+      include: {
+        candidate: {
+          select: {
+            id: true,
+            fullName: true,
+            email: true,
+          },
+        },
+        violationLogs: {
+          orderBy: {
+            timestamp: 'desc',
+          },
+        },
+      },
+      orderBy: {
+        startedAt: 'desc',
+      },
+    });
+  }
 }

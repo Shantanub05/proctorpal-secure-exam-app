@@ -33,6 +33,9 @@ describe('ExamsService', () => {
       findUnique: jest.fn(),
       findFirst: jest.fn(),
     },
+    examSession: {
+      findMany: jest.fn(),
+    },
   };
 
   beforeEach(async () => {
@@ -167,6 +170,57 @@ describe('ExamsService', () => {
 
       await expect(
         service.getExamDetailsForEducator('exam-uuid', 'wrong-educator-uuid'),
+      ).rejects.toThrow(NotFoundException);
+    });
+  });
+
+  describe('getExamSessions', () => {
+    it('should list all sessions and violation logs for an exam owned by the educator', async () => {
+      const mockSession = {
+        id: 'session-uuid',
+        examId: 'exam-uuid',
+        candidateId: 'candidate-uuid',
+        candidate: { id: 'cand-1', fullName: 'John Doe', email: 'john@example.com' },
+        violationLogs: [{ id: 'log-uuid', reason: 'Mobile Phone Detected' }],
+      };
+
+      jest.spyOn(prisma.exam, 'findFirst').mockResolvedValue(mockExam);
+      const spySessionsFindMany = jest.spyOn(prisma.examSession, 'findMany').mockResolvedValue([mockSession] as any);
+
+      const result = await service.getExamSessions('exam-uuid', 'educator-uuid');
+
+      expect(prisma.exam.findFirst).toHaveBeenCalledWith({
+        where: { id: 'exam-uuid', educatorId: 'educator-uuid' },
+      });
+      expect(spySessionsFindMany).toHaveBeenCalledWith({
+        where: { examId: 'exam-uuid' },
+        include: {
+          candidate: {
+            select: {
+              id: true,
+              fullName: true,
+              email: true,
+            },
+          },
+          violationLogs: {
+            orderBy: {
+              timestamp: 'desc',
+            },
+          },
+        },
+        orderBy: {
+          startedAt: 'desc',
+        },
+      });
+      expect(result).toHaveLength(1);
+      expect(result[0].id).toEqual('session-uuid');
+    });
+
+    it('should throw NotFoundException if exam is not owned by the educator', async () => {
+      jest.spyOn(prisma.exam, 'findFirst').mockResolvedValue(null);
+
+      await expect(
+        service.getExamSessions('exam-uuid', 'wrong-educator-uuid'),
       ).rejects.toThrow(NotFoundException);
     });
   });

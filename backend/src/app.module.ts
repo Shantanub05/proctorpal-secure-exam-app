@@ -6,6 +6,7 @@ import { PrismaModule } from './prisma/prisma.module';
 import { AuthModule } from './auth/auth.module';
 import { ExamsModule } from './exams/exams.module';
 import { SessionsModule } from './sessions/sessions.module';
+import { ProctorModule } from './proctor/proctor.module';
 
 @Module({
   imports: [
@@ -16,6 +17,7 @@ import { SessionsModule } from './sessions/sessions.module';
     AuthModule,
     ExamsModule,
     SessionsModule,
+    ProctorModule,
   ],
   controllers: [AppController],
   providers: [AppService],

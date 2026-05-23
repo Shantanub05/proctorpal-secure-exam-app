@@ -5,6 +5,7 @@ import { useParams, useRouter } from 'next/navigation';
 import { useAuth } from '@/app/AuthContext';
 import { AlertCircle, Clock, ArrowLeft, ArrowRight, Save, Eye, Camera, ShieldAlert, Award } from 'lucide-react';
 import Webcam from 'react-webcam';
+import { io } from 'socket.io-client';
 
 interface Question {
   id: string;
@@ -49,6 +50,8 @@ export default function CandidateExamPage() {
   const [error, setError] = useState('');
 
   const webcamRef = useRef<Webcam>(null);
+  const socketRef = useRef<any>(null);
+  const handleAutoSubmitRef = useRef<any>(null);
 
   // 1. Fetch Exam Session status & Questions
   useEffect(() => {
@@ -114,6 +117,85 @@ export default function CandidateExamPage() {
       fetchSession();
     }
   }, [token, sessionId, router]);
+
+  // Keep auto submit ref updated
+  useEffect(() => {
+    handleAutoSubmitRef.current = handleAutoSubmit;
+  }, [isSubmitting]);
+
+  // 1b. Real-Time WebSockets Integration
+  useEffect(() => {
+    if (!token || !sessionId || isSubmitted || isSubmitting) return;
+
+    const socketUrl = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:3001';
+    const socket = io(socketUrl, {
+      auth: {
+        token: token,
+      },
+    });
+
+    socketRef.current = socket;
+
+    socket.on('connect', () => {
+      console.log('Candidate connected to websocket server');
+      socket.emit('joinSession', { sessionId });
+    });
+
+    socket.on('disqualified', (data: { reason: string }) => {
+      console.warn('Disqualified via websocket:', data.reason);
+      if (handleAutoSubmitRef.current) {
+        handleAutoSubmitRef.current(`Disqualified: ${data.reason}`);
+      }
+      router.push('/candidate/exam/disqualified');
+    });
+
+    socket.on('connect_error', (err) => {
+      console.warn('Socket connection error:', err);
+    });
+
+    return () => {
+      if (socket) {
+        socket.disconnect();
+      }
+    };
+  }, [token, sessionId, isSubmitted, isSubmitting, router]);
+
+  // 1c. Background Webcam Frame Upload Loop (every 6 seconds)
+  useEffect(() => {
+    if (!token || !sessionId || !session || isSubmitted || isSubmitting) return;
+
+    const interval = setInterval(async () => {
+      if (!webcamRef.current) return;
+
+      try {
+        const imageSrc = webcamRef.current.getScreenshot();
+        if (!imageSrc) return;
+
+        const response = await fetch(`${process.env.NEXT_PUBLIC_API_URL || 'http://localhost:3001'}/api/proctor/frame`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${token}`,
+          },
+          body: JSON.stringify({
+            sessionId,
+            image: imageSrc,
+          }),
+        });
+
+        if (response.ok) {
+          const result = await response.json();
+          if (result.status === 'INACTIVE') {
+            router.push('/candidate/exam/disqualified');
+          }
+        }
+      } catch (err) {
+        console.warn('Background proctor frame upload error:', err);
+      }
+    }, 6000);
+
+    return () => clearInterval(interval);
+  }, [token, sessionId, session, isSubmitted, isSubmitting, router]);
 
   // 2. Countdown Timer Loop
   useEffect(() => {

@@ -1,6 +1,6 @@
 import { createParamDecorator, ExecutionContext } from '@nestjs/common';
 
-export interface AuthenticatedUser {
+export class AuthenticatedUser {
   sub: string;
   email: string;
   role: 'EDUCATOR' | 'CANDIDATE';
