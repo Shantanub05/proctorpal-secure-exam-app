@@ -2,6 +2,7 @@ import { Test, TestingModule } from '@nestjs/testing';
 import { ExamsService } from './exams.service';
 import { PrismaService } from '../prisma/prisma.service';
 import { NotFoundException } from '@nestjs/common';
+import { ProctorService } from '../proctor/proctor.service';
 
 describe('ExamsService', () => {
   let service: ExamsService;
@@ -37,12 +38,15 @@ describe('ExamsService', () => {
       findMany: jest.fn(),
     },
   };
-
+  const mockProctorService = {
+    generatePresignedUrl: jest.fn().mockImplementation((key) => Promise.resolve('https://signed-url.com/' + key)),
+  };
   beforeEach(async () => {
     const module: TestingModule = await Test.createTestingModule({
       providers: [
         ExamsService,
         { provide: PrismaService, useValue: mockPrismaService },
+        { provide: ProctorService, useValue: mockProctorService },
       ],
     }).compile();
 

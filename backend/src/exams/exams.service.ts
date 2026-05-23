@@ -1,10 +1,14 @@
 import { Injectable, NotFoundException } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
 import { CreateExamDto } from './dto/exam.dto';
+import { ProctorService } from '../proctor/proctor.service';
 
 @Injectable()
 export class ExamsService {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly proctorService: ProctorService,
+  ) {}
 
   async createExam(dto: CreateExamDto, educatorId: string) {
     return this.prisma.exam.create({
@@ -82,7 +86,7 @@ export class ExamsService {
       throw new NotFoundException('Exam not found or you are not authorized to view its sessions');
     }
 
-    return this.prisma.examSession.findMany({
+    const sessions = await this.prisma.examSession.findMany({
       where: { examId },
       include: {
         candidate: {
@@ -102,5 +106,24 @@ export class ExamsService {
         startedAt: 'desc',
       },
     });
+
+    // Resolve pre-signed S3 URLs for all violation logs in parallel
+    return Promise.all(
+      sessions.map(async (session) => {
+        const violationLogsWithPresigned = await Promise.all(
+          session.violationLogs.map(async (log) => {
+            const presignedUrl = await this.proctorService.generatePresignedUrl(log.imageUrl);
+            return {
+              ...log,
+              imageUrl: presignedUrl,
+            };
+          }),
+        );
+        return {
+          ...session,
+          violationLogs: violationLogsWithPresigned,
+        };
+      }),
+    );
   }
 }

@@ -2,9 +2,10 @@ import { Injectable, NotFoundException, ForbiddenException } from '@nestjs/commo
 import { PrismaService } from '../prisma/prisma.service';
 import { ConfigService } from '@nestjs/config';
 import { RekognitionClient, DetectFacesCommand, DetectLabelsCommand } from '@aws-sdk/client-rekognition';
-import { S3Client, PutObjectCommand } from '@aws-sdk/client-s3';
+import { S3Client, PutObjectCommand, GetObjectCommand } from '@aws-sdk/client-s3';
 import { randomUUID } from 'crypto';
 import { ProctorGateway } from './proctor.gateway';
+import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
 
 @Injectable()
 export class ProctorService {
@@ -141,7 +142,7 @@ export class ProctorService {
     // If violations are found, log them and upload to S3
     if (violations.length > 0) {
       const violationReason = violations.join('; ');
-      let imageUrl = '';
+      let s3StorageKey = '';
 
       try {
         const fileName = `${randomUUID()}.png`;
@@ -153,13 +154,10 @@ export class ProctorService {
             ContentType: 'image/png',
           }),
         );
-
-        // Construct public S3 URL (assumes standard S3 bucket URL config)
-        const region = this.configService.get<string>('AWS_REGION') || 'us-east-1';
-        imageUrl = `https://${this.bucketName}.s3.${region}.amazonaws.com/${fileName}`;
+        s3StorageKey = fileName;
       } catch (s3Error) {
         console.warn('AWS S3 upload error:', s3Error.message);
-        imageUrl = 'https://via.placeholder.com/640x480.png?text=Upload+Failed';
+        s3StorageKey = 'https://via.placeholder.com/640x480.png?text=Upload+Failed';
       }
 
       // Save log in database
@@ -167,14 +165,18 @@ export class ProctorService {
         data: {
           sessionId,
           reason: violationReason,
-          imageUrl,
+          imageUrl: s3StorageKey,
           details: rawDetails,
         },
       });
 
+      // Generate secure temporary pre-signed URL for the client/websockets
+      const signedUrl = await this.generatePresignedUrl(s3StorageKey);
+
       // Broadcast to educator dashboard
       this.proctorGateway.sendViolationLog(session.examId, {
         ...log,
+        imageUrl: signedUrl,
         session: {
           id: session.id,
           candidate: session.candidate,
@@ -184,7 +186,7 @@ export class ProctorService {
       return {
         status: 'FLAGGED',
         violations,
-        imageUrl,
+        imageUrl: signedUrl,
         logId: log.id,
       };
     }
@@ -220,5 +222,23 @@ export class ProctorService {
     this.proctorGateway.sendDisqualification(sessionId, reason);
 
     return updatedSession;
+  }
+
+  async generatePresignedUrl(s3Key: string): Promise<string> {
+    if (!s3Key) return '';
+    if (s3Key.startsWith('http://') || s3Key.startsWith('https://')) {
+      return s3Key;
+    }
+
+    try {
+      const command = new GetObjectCommand({
+        Bucket: this.bucketName,
+        Key: s3Key,
+      });
+      return await getSignedUrl(this.s3Client, command, { expiresIn: 900 });
+    } catch (err) {
+      console.warn('Error generating pre-signed URL:', err.message);
+      return 'https://via.placeholder.com/640x480.png?text=Signed+URL+Failed';
+    }
   }
 }

@@ -34,6 +34,13 @@ jest.mock('@aws-sdk/client-s3', () => {
       };
     }),
     PutObjectCommand: jest.fn().mockImplementation((args) => args),
+    GetObjectCommand: jest.fn().mockImplementation((args) => args),
+  };
+});
+
+jest.mock('@aws-sdk/s3-request-presigner', () => {
+  return {
+    getSignedUrl: jest.fn().mockResolvedValue('https://signed-url.com/mock-key'),
   };
 });
 
