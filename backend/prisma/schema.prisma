@@ -1,0 +1,86 @@
+datasource db {
+  provider = "postgresql"
+}
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+enum Role {
+  EDUCATOR
+  CANDIDATE
+}
+
+model User {
+  id        String   @id @default(uuid())
+  email     String   @unique
+  password  String   // Hashed with bcrypt
+  fullName  String
+  role      Role     @default(CANDIDATE)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  // Relations
+  examsCreated Exam[]       @relation("EducatorExams")
+  examsTaken   ExamSession[]
+}
+
+model Exam {
+  id          String   @id @default(uuid())
+  title       String
+  description String?
+  duration    Int      // Duration in minutes
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+  
+  educatorId  String
+  educator    User     @relation("EducatorExams", fields: [educatorId], references: [id])
+
+  questions   Question[]
+  sessions    ExamSession[]
+}
+
+model Question {
+  id             String   @id @default(uuid())
+  examId         String
+  exam           Exam     @relation(fields: [examId], references: [id], onDelete: Cascade)
+  questionText   String
+  options        String[] // Array of choices (native Postgres text array)
+  correctOption  Int      // Index of correct option
+
+  answers        Answer[]
+}
+
+model ExamSession {
+  id             String         @id @default(uuid())
+  examId         String
+  exam           Exam           @relation(fields: [examId], references: [id], onDelete: Cascade)
+  candidateId    String
+  candidate      User           @relation(fields: [candidateId], references: [id])
+  startedAt      DateTime       @default(now())
+  submittedAt    DateTime?
+  isDisqualified Boolean        @default(false)
+  disqualifyReason String?
+
+  answers        Answer[]
+  violationLogs  ViolationLog[]
+}
+
+model Answer {
+  id             String      @id @default(uuid())
+  sessionId      String
+  session        ExamSession @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+  questionId     String
+  question       Question    @relation(fields: [questionId], references: [id])
+  selectedOption Int
+}
+
+model ViolationLog {
+  id          String      @id @default(uuid())
+  sessionId   String
+  session     ExamSession @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+  timestamp   DateTime    @default(now())
+  reason      String      // e.g. "Mobile Phone Detected", "Multiple People Detected"
+  imageUrl    String      // S3 public URL of the flagged frame
+  details     Json?       // Raw Rekognition response details
+}
