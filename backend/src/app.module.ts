@@ -7,6 +7,7 @@ import { AuthModule } from './auth/auth.module';
 import { ExamsModule } from './exams/exams.module';
 import { SessionsModule } from './sessions/sessions.module';
 import { ProctorModule } from './proctor/proctor.module';
+import { MailModule } from './mail/mail.module';
 
 @Module({
   imports: [
@@ -18,6 +19,7 @@ import { ProctorModule } from './proctor/proctor.module';
     ExamsModule,
     SessionsModule,
     ProctorModule,
+    MailModule,
   ],
   controllers: [AppController],
   providers: [AppService],

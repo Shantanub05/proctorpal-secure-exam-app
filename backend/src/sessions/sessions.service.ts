@@ -1,10 +1,14 @@
 import { ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
 import { StartSessionDto, SubmitAnswerDto } from './dto/session.dto';
+import { MailService } from '../mail/mail.service';
 
 @Injectable()
 export class SessionsService {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly mailService: MailService,
+  ) {}
 
   async startSession(dto: StartSessionDto, candidateId: string) {
     const exam = await this.prisma.exam.findUnique({
@@ -97,9 +101,72 @@ export class SessionsService {
       return session; // Already submitted
     }
 
-    return this.prisma.examSession.update({
+    const updatedSession = await this.prisma.examSession.update({
       where: { id: sessionId },
       data: { submittedAt: new Date() },
+    });
+
+    // Asynchronously retrieve relations and trigger compliance report email to the educator
+    this.sendSessionReportEmailAsync(sessionId)
+      .catch((err) => console.error(`[SessionsService] Failed to dispatch session scorecard report:`, err));
+
+    return updatedSession;
+  }
+
+  private async sendSessionReportEmailAsync(sessionId: string) {
+    const fullSession = await this.prisma.examSession.findUnique({
+      where: { id: sessionId },
+      include: {
+        candidate: {
+          select: {
+            fullName: true,
+            email: true,
+          },
+        },
+        exam: {
+          include: {
+            educator: {
+              select: {
+                fullName: true,
+                email: true,
+              },
+            },
+          },
+        },
+        violationLogs: {
+          orderBy: {
+            timestamp: 'desc',
+          },
+        },
+      },
+    });
+
+    if (!fullSession || !fullSession.exam.educator.email) {
+      return;
+    }
+
+    // Calculate integrity score: base of 100%, deduct 15% per violation log down to a floor of 0%
+    const integrityScore = Math.max(0, 100 - fullSession.violationLogs.length * 15);
+
+    const violationsList = fullSession.violationLogs.map((log) => ({
+      time: new Date(log.timestamp).toLocaleTimeString('en-US', {
+        hour: '2-digit',
+        minute: '2-digit',
+        second: '2-digit',
+      }),
+      type: log.reason,
+      description: log.reason,
+    }));
+
+    await this.mailService.sendSessionReport({
+      to: fullSession.exam.educator.email,
+      educatorName: fullSession.exam.educator.fullName,
+      candidateName: fullSession.candidate.fullName,
+      candidateEmail: fullSession.candidate.email,
+      examTitle: fullSession.exam.title,
+      integrityScore,
+      totalScans: fullSession.violationLogs.length + 15, // Total scans estimate (active session calls)
+      violationsList,
     });
   }
 

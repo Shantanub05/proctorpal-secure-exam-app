@@ -3,12 +3,14 @@ import { PrismaService } from '../prisma/prisma.service';
 import { JwtService } from '@nestjs/jwt';
 import * as bcrypt from 'bcrypt';
 import { RegisterDto, LoginDto } from './dto/auth.dto';
+import { MailService } from '../mail/mail.service';
 
 @Injectable()
 export class AuthService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly jwtService: JwtService,
+    private readonly mailService: MailService,
   ) {}
 
   async register(dto: RegisterDto) {
@@ -30,6 +32,10 @@ export class AuthService {
         role: dto.role,
       },
     });
+
+    // Send the welcome email asynchronously and handle errors gracefully to avoid blocking user creation
+    this.mailService.sendWelcome(user.email, user.fullName)
+      .catch((err) => console.error(`[AuthService] Welcome email dispatch failure for ${user.email}:`, err));
 
     // eslint-disable-next-line @typescript-eslint/no-unused-vars
     const { password, ...result } = user;

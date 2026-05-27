@@ -1,0 +1,142 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Exam Invitation - {{examTitle}}</title>
+  <style>
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;
+      background-color: #030712;
+      color: #f3f4f6;
+      margin: 0;
+      padding: 0;
+      -webkit-font-smoothing: antialiased;
+    }
+    .wrapper {
+      width: 100%;
+      table-layout: fixed;
+      background-color: #030712;
+      padding: 40px 0;
+    }
+    .container {
+      max-width: 600px;
+      margin: 0 auto;
+      background-color: #0b0f19;
+      border: 1px solid #1f2937;
+      border-radius: 16px;
+      overflow: hidden;
+      box-shadow: 0 10px 25px -5px rgba(0, 0, 0, 0.3);
+    }
+    .header {
+      background: linear-gradient(135deg, #4f46e5 0%, #7c3aed 100%);
+      padding: 32px;
+      text-align: center;
+    }
+    .header h1 {
+      margin: 0;
+      color: #ffffff;
+      font-size: 24px;
+      font-weight: 800;
+      letter-spacing: -0.5px;
+    }
+    .content {
+      padding: 32px;
+      line-height: 1.6;
+    }
+    .content p {
+      font-size: 16px;
+      color: #9ca3af;
+      margin-top: 0;
+      margin-bottom: 24px;
+    }
+    .card {
+      background-color: #111827;
+      border: 1px solid #1f2937;
+      border-radius: 12px;
+      padding: 24px;
+      margin-bottom: 28px;
+    }
+    .exam-detail {
+      margin-bottom: 12px;
+      font-size: 15px;
+    }
+    .exam-detail strong {
+      color: #ffffff;
+    }
+    .rules-list {
+      margin-top: 16px;
+      padding-left: 20px;
+      color: #9ca3af;
+      font-size: 14px;
+    }
+    .rules-list li {
+      margin-bottom: 8px;
+    }
+    .btn {
+      display: inline-block;
+      background: linear-gradient(90deg, #4f46e5 0%, #6366f1 100%);
+      color: #ffffff !important;
+      text-decoration: none;
+      font-weight: 700;
+      font-size: 15px;
+      padding: 12px 28px;
+      border-radius: 10px;
+      box-shadow: 0 4px 12px rgba(79, 70, 229, 0.2);
+      transition: all 0.2s ease;
+      text-align: center;
+    }
+    .footer {
+      padding: 24px 32px;
+      text-align: center;
+      border-top: 1px solid #1f2937;
+      background-color: #080c14;
+    }
+    .footer p {
+      margin: 0;
+      font-size: 13px;
+      color: #6b7280;
+    }
+    .accent {
+      color: #a5b4fc;
+      font-weight: 700;
+    }
+  </style>
+</head>
+<body>
+  <div class="wrapper">
+    <div class="container">
+      <div class="header">
+        <h1>Proctored Exam Invitation</h1>
+      </div>
+      <div class="content">
+        <p>Hello <strong class="accent">{{candidateName}}</strong>,</p>
+        <p>You have been invited to take the following proctored examination via <strong>ProctorPal</strong>:</p>
+
+        <div class="card">
+          <div class="exam-detail"><strong>Exam Title:</strong> {{examTitle}}</div>
+          <div class="exam-detail"><strong>Duration:</strong> {{duration}} minutes</div>
+          <div class="exam-detail"><strong>Invited By:</strong> {{invitedBy}}</div>
+
+          <ul class="rules-list">
+            <li>Ensure you are in a quiet, well-lit room with no background activity.</li>
+            <li>Keep your webcam and microphone enabled throughout the session.</li>
+            <li>Maintain clear visual focus on the screen. Looking away or switching browser tabs will trigger automatic warnings.</li>
+            <li>Objects like mobile phones, headphones, or secondary screens are strictly prohibited.</li>
+          </ul>
+        </div>
+
+        <p>Click the secure button below to enter the registration and consent wizard to begin your exam setup:</p>
+
+        <div style="text-align: center; margin: 32px 0 16px 0;">
+          <a href="{{examLink}}" class="btn">Start Exam Setup</a>
+        </div>
+      </div>
+      <div class="footer">
+        <p>&copy; 2026 ProctorPal. All rights reserved.</p>
+        <p style="margin-top: 6px; font-size: 11px;">This is an automated invitation. If you did not expect this, please ignore it.</p>
+      </div>
+    </div>
+  </div>
+</body>
+</html>

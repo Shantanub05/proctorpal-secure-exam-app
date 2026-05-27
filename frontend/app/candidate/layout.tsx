@@ -17,35 +17,37 @@ export default function CandidateLayout({ children }: { children: React.ReactNod
 
   if (isLoading || !user || user.role !== 'CANDIDATE') {
     return (
-      <div className="flex-grow flex flex-col justify-center items-center bg-neutral-950">
-        <Loader className="w-8 h-8 text-indigo-500 animate-spin" />
-        <span className="text-neutral-400 text-sm mt-3">Authorizing...</span>
+      <div className="flex-grow flex flex-col justify-center items-center bg-background">
+        <Loader className="w-8 h-8 text-primary animate-spin" />
+        <span className="text-muted text-sm mt-3">Authorizing...</span>
       </div>
     );
   }
 
   return (
-    <div className="flex-grow flex flex-col min-h-screen bg-neutral-950 text-neutral-100 font-sans">
+    <div className="flex-grow flex flex-col min-h-screen bg-background text-foreground font-sans">
       {/* Candidate Navigation Header */}
-      <header className="w-full border-b border-white/5 bg-neutral-900/40 backdrop-blur-md sticky top-0 z-50">
+      <header className="w-full border-b border-card-border nav-glass sticky top-0 z-50">
         <div className="max-w-7xl mx-auto px-6 py-4 flex items-center justify-between">
           <div className="flex items-center gap-2">
-            <Shield className="w-6 h-6 text-indigo-500" />
-            <span className="font-bold text-lg tracking-tight text-neutral-100">ProctorPal</span>
-            <span className="text-xs bg-indigo-500/10 text-indigo-400 px-2.5 py-0.5 rounded-full font-medium border border-indigo-500/20">
+            <div className="w-7 h-7 rounded-lg bg-primary flex items-center justify-center shadow-md shadow-primary/20">
+              <Shield className="w-3.5 h-3.5 text-white" />
+            </div>
+            <span className="font-black text-base tracking-tight text-foreground">ProctorPal</span>
+            <span className="text-xs bg-indigo-500/10 text-primary px-2.5 py-0.5 rounded-full font-bold border border-indigo-500/20">
               Candidate
             </span>
           </div>
 
           <div className="flex items-center gap-6">
-            <div className="flex items-center gap-2 text-sm text-neutral-300">
-              <User className="w-4 h-4 text-neutral-500" />
-              <span>{user.fullName}</span>
+            <div className="flex items-center gap-2 text-sm text-muted">
+              <User className="w-4 h-4 text-muted" />
+              <span className="text-foreground font-medium">{user.fullName}</span>
             </div>
 
             <button
               onClick={logout}
-              className="text-sm text-neutral-400 hover:text-red-400 transition-colors flex items-center gap-1.5 cursor-pointer"
+              className="text-sm text-muted hover:text-red-500 transition-colors flex items-center gap-1.5 cursor-pointer font-medium"
             >
               <LogOut className="w-4 h-4" />
               Logout

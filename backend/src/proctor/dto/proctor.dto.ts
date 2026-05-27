@@ -19,3 +19,9 @@ export class DisqualifySessionDto {
   @IsNotEmpty({ message: 'Reason is required' })
   reason: string;
 }
+
+export class AnalyzeDemoFrameDto {
+  @IsString({ message: 'Base64 image data must be a string' })
+  @IsNotEmpty({ message: 'Base64 image data is required' })
+  image: string;
+}

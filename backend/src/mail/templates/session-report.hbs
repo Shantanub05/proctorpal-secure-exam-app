@@ -1,0 +1,229 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Integrity Report - {{candidateName}}</title>
+  <style>
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;
+      background-color: #030712;
+      color: #f3f4f6;
+      margin: 0;
+      padding: 0;
+      -webkit-font-smoothing: antialiased;
+    }
+    .wrapper {
+      width: 100%;
+      table-layout: fixed;
+      background-color: #030712;
+      padding: 40px 0;
+    }
+    .container {
+      max-width: 600px;
+      margin: 0 auto;
+      background-color: #0b0f19;
+      border: 1px solid #1f2937;
+      border-radius: 16px;
+      overflow: hidden;
+      box-shadow: 0 10px 25px -5px rgba(0, 0, 0, 0.3);
+    }
+    .header {
+      background: linear-gradient(135deg, #10b981 0%, #059669 100%);
+      padding: 32px;
+      text-align: center;
+    }
+    .header.warning {
+      background: linear-gradient(135deg, #f59e0b 0%, #d97706 100%);
+    }
+    .header.critical {
+      background: linear-gradient(135deg, #ef4444 0%, #dc2626 100%);
+    }
+    .header h1 {
+      margin: 0;
+      color: #ffffff;
+      font-size: 24px;
+      font-weight: 800;
+      letter-spacing: -0.5px;
+    }
+    .content {
+      padding: 32px;
+      line-height: 1.6;
+    }
+    .content p {
+      font-size: 16px;
+      color: #9ca3af;
+      margin-top: 0;
+      margin-bottom: 24px;
+    }
+    .score-banner {
+      text-align: center;
+      padding: 24px;
+      background-color: #111827;
+      border: 1px solid #1f2937;
+      border-radius: 12px;
+      margin-bottom: 28px;
+    }
+    .score-number {
+      font-size: 48px;
+      font-weight: 900;
+      color: #10b981;
+      line-height: 1;
+      margin-bottom: 8px;
+    }
+    .score-number.warning {
+      color: #f59e0b;
+    }
+    .score-number.critical {
+      color: #ef4444;
+    }
+    .score-label {
+      font-size: 13px;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 1.5px;
+      color: #9ca3af;
+    }
+    .details-table {
+      width: 100%;
+      border-collapse: collapse;
+      margin-bottom: 28px;
+      font-size: 14px;
+    }
+    .details-table th, .details-table td {
+      padding: 12px;
+      text-align: left;
+      border-bottom: 1px solid #1f2937;
+    }
+    .details-table th {
+      color: #9ca3af;
+      font-weight: 700;
+      background-color: #111827;
+    }
+    .details-table td {
+      color: #ffffff;
+    }
+    .violation-tag {
+      background-color: #ef4444;
+      color: #ffffff;
+      padding: 2px 8px;
+      border-radius: 4px;
+      font-size: 12px;
+      font-weight: bold;
+    }
+    .btn {
+      display: inline-block;
+      background: linear-gradient(90deg, #4f46e5 0%, #6366f1 100%);
+      color: #ffffff !important;
+      text-decoration: none;
+      font-weight: 700;
+      font-size: 15px;
+      padding: 12px 28px;
+      border-radius: 10px;
+      box-shadow: 0 4px 12px rgba(79, 70, 229, 0.2);
+      transition: all 0.2s ease;
+      text-align: center;
+    }
+    .footer {
+      padding: 24px 32px;
+      text-align: center;
+      border-top: 1px solid #1f2937;
+      background-color: #080c14;
+    }
+    .footer p {
+      margin: 0;
+      font-size: 13px;
+      color: #6b7280;
+    }
+  </style>
+</head>
+<body>
+  <div class="wrapper">
+    <div class="container">
+      {{#if isCritical}}
+      <div class="header critical">
+        <h1>Proctoring Violation Report</h1>
+      </div>
+      {{else if isWarning}}
+      <div class="header warning">
+        <h1>Proctoring Advisory Report</h1>
+      </div>
+      {{else}}
+      <div class="header">
+        <h1>Proctoring Integrity Report</h1>
+      </div>
+      {{/if}}
+
+      <div class="content">
+        <p>Hello <strong>{{educatorName}}</strong>,</p>
+        <p>A proctored exam session has just been completed on <strong>ProctorPal</strong>. Below is the summary integrity report for this candidate:</p>
+
+        <div class="score-banner">
+          {{#if isCritical}}
+            <div class="score-number critical">{{integrityScore}}%</div>
+            <div class="score-label">CRITICAL ATTENTION REQUIRED</div>
+          {{else if isWarning}}
+            <div class="score-number warning">{{integrityScore}}%</div>
+            <div class="score-label">MEDIUM COMPLIANCE RISK</div>
+          {{else}}
+            <div class="score-number">{{integrityScore}}%</div>
+            <div class="score-label">EXCELLENT COMPLIANCE</div>
+          {{/if}}
+        </div>
+
+        <table class="details-table">
+          <tr>
+            <th>Candidate</th>
+            <td>{{candidateName}} ({{candidateEmail}})</td>
+          </tr>
+          <tr>
+            <th>Exam Title</th>
+            <td>{{examTitle}}</td>
+          </tr>
+          <tr>
+            <th>Total Scans</th>
+            <td>{{totalScans}}</td>
+          </tr>
+          <tr>
+            <th>Violations Flagged</th>
+            <td>{{violationsCount}}</td>
+          </tr>
+        </table>
+
+        {{#if violationsCount}}
+        <h3 style="color:#ffffff; font-size:16px; margin-top:0; margin-bottom:12px;">Logged Incidents Summary</h3>
+        <table class="details-table" style="margin-bottom: 32px;">
+          <thead>
+            <tr>
+              <th style="width: 25%;">Timestamp</th>
+              <th style="width: 75%;">Violation Details</th>
+            </tr>
+          </thead>
+          <tbody>
+            {{#each violationsList}}
+            <tr>
+              <td style="color:#9ca3af; font-family: monospace;">{{this.time}}</td>
+              <td>
+                <span class="violation-tag">{{this.type}}</span>
+                <div style="font-size: 13px; color: #9ca3af; margin-top: 4px;">{{this.description}}</div>
+              </td>
+            </tr>
+            {{/each}}
+          </tbody>
+        </table>
+        {{/if}}
+
+        <p>Click below to inspect full diagnostic trace logs, high-resolution snapshots of flagged frames, and full timeline verification in the educator dashboard:</p>
+
+        <div style="text-align: center; margin: 32px 0 16px 0;">
+          <a href="{{reportLink}}" class="btn">View Session Dashboard</a>
+        </div>
+      </div>
+      <div class="footer">
+        <p>&copy; 2026 ProctorPal. All rights reserved.</p>
+        <p style="margin-top: 6px; font-size: 11px;">This is an autogenerated diagnostic email from ProctorPal.</p>
+      </div>
+    </div>
+  </div>
+</body>
+</html>

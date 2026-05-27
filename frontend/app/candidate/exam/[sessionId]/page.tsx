@@ -491,9 +491,10 @@ export default function CandidateExamPage() {
           <Webcam
             ref={webcamRef}
             audio={false}
-            screenshotFormat="image/png"
+            screenshotFormat="image/jpeg"
+            screenshotQuality={0.7}
             className="w-full h-full object-cover absolute inset-0"
-            videoConstraints={{ facingMode: 'user' }}
+            videoConstraints={{ width: 480, height: 360, facingMode: 'user' }}
           />
           <div className="absolute inset-0 bg-gradient-to-t from-black/80 via-transparent to-transparent flex items-start justify-between p-4 pointer-events-none">
             <span className="text-[10px] uppercase font-bold tracking-wider bg-red-600 text-white px-2 py-0.5 rounded-full flex items-center gap-1 animate-pulse border border-red-500/20">
