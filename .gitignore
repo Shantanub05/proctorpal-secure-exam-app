@@ -1,5 +1,11 @@
 # Dependency directories
 node_modules/
+
+# SSH Keys & certificates — never commit
+*.pem
+*.key
+*.p12
+*.pfx
 jspm_packages/
 
 # Build outputs
