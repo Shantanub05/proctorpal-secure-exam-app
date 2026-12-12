@@ -44,6 +44,16 @@ const CAMERA_CHECK_MS = 250;
 const TRIAL_START_TIMEOUT_MS = 15_000;
 const API_URL = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:3001';
 const MAX_DEMO_SECONDS = 120;
+const GUIDED_SCAN_LIMIT = 8;
+
+const DEMO_GUIDE = [
+  { id: 'camera', title: 'Cover the camera', instructions: 'Cover the lens until a scan reports that no face is visible, then uncover it.' },
+  { id: 'phone', title: 'Show a phone', instructions: 'Hold your phone beside your face until the next scan can see it, then lower it.' },
+  { id: 'fullscreen', title: 'Exit fullscreen', instructions: 'Leave fullscreen using Esc or your browser’s fullscreen control. Keep the demo open.' },
+  { id: 'tab', title: 'Switch tabs', instructions: 'Switch to another browser tab, then return to see the alert.' },
+] as const;
+
+type GuideStep = (typeof DEMO_GUIDE)[number]['id'];
 
 interface DemoProctorDetails {
   faceCount: number;
@@ -185,7 +195,8 @@ export default function DemoPage() {
   const [selectedAnswers, setSelectedAnswers] = useState<
     Record<number, string>
   >({});
-  const [showFocusWarning, setShowFocusWarning] = useState(false);
+  const [browserAlert, setBrowserAlert] = useState('');
+  const [guideIndex, setGuideIndex] = useState(0);
   const [examFinished, setExamFinished] = useState(false);
 
   const [logs, setLogs] = useState<LogEntry[]>(() => [
@@ -225,6 +236,10 @@ export default function DemoPage() {
     },
     [],
   );
+
+  const advanceGuide = useCallback((check: GuideStep) => {
+    setGuideIndex((index) => DEMO_GUIDE[index]?.id === check ? index + 1 : index);
+  }, []);
 
   const stopCameraStream = useCallback(() => {
     const webcam = webcamRef.current;
@@ -352,27 +367,58 @@ export default function DemoPage() {
     }
   }, [logs]);
 
-  // Window Focus (Blur) monitor in Step 3
   useEffect(() => {
     if (step !== 3 || examFinished) return;
 
+    let wasFullscreen = Boolean(fullscreenElement());
+    let blurTimer: ReturnType<typeof setTimeout>;
+    const recordBrowserAlert = (type: string, details: string) => {
+      if (finishedRef.current) return;
+      setBrowserAlert(type);
+      addLog(type, 'alert');
+      setJournal((prev) => [...prev, { time: formatTimeNow(), type, details }]);
+    };
+
+    const handleFullscreenChange = () => {
+      const fullscreen = Boolean(fullscreenElement());
+      if (wasFullscreen && !fullscreen && !finishedRef.current) {
+        clearTimeout(blurTimer);
+        recordBrowserAlert('Fullscreen Exited', 'The demo left fullscreen during the assessment.');
+        advanceGuide('fullscreen');
+      }
+      wasFullscreen = fullscreen;
+    };
+
+    const handleVisibilityChange = () => {
+      clearTimeout(blurTimer);
+      if (document.hidden && !finishedRef.current) {
+        recordBrowserAlert('Exam Tab Hidden', 'The demo tab was no longer visible.');
+        advanceGuide('tab');
+      }
+    };
+
     const handleBlur = () => {
-      setShowFocusWarning(true);
-      const timeStr = formatTimeNow();
-      addLog('Focus Violation: Exit from exam viewport detected.', 'alert');
-      setJournal((prev) => [
-        ...prev,
-        {
-          time: timeStr,
-          type: 'Window Focus Lost',
-          details: 'Candidate switched tabs or clicked outside the exam sheet.',
-        },
-      ]);
+      clearTimeout(blurTimer);
+      // A tab switch can blur the window before the browser marks the tab hidden.
+      blurTimer = setTimeout(() => {
+        if (!document.hidden && !document.hasFocus()) {
+          recordBrowserAlert('Window Focus Lost', 'The demo window lost focus.');
+        }
+      }, 200);
     };
 
     window.addEventListener('blur', handleBlur);
-    return () => window.removeEventListener('blur', handleBlur);
-  }, [step, examFinished, addLog]);
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+    document.addEventListener('fullscreenchange', handleFullscreenChange);
+    document.addEventListener('webkitfullscreenchange', handleFullscreenChange);
+    return () => {
+      clearTimeout(blurTimer);
+      window.removeEventListener('blur', handleBlur);
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+      document.removeEventListener('fullscreenchange', handleFullscreenChange);
+      document.removeEventListener('webkitfullscreenchange', handleFullscreenChange);
+    };
+  }, [step, examFinished, addLog, advanceGuide]);
 
   // 2-minute hard timeout: auto-submit the exam
   useEffect(() => {
@@ -466,6 +512,11 @@ export default function DemoPage() {
         setLiveResults(result);
         setTrialMessage(`Live scan ${scans} of ${MAX_DEMO_SCANS} completed.`);
         addLog(`Live scan #${scans}: ${result.details.faceCount} face(s) detected.`, 'info');
+        if (result.details.faceCount === 0) {
+          advanceGuide('camera');
+        } else if (result.violations.some((violation) => /\b(phone|telephone)\b/i.test(violation))) {
+          advanceGuide('phone');
+        }
         const time = formatTimeNow();
         if (result.status === 'FLAGGED') {
           const frame = { scan: scans, time, image, violations: result.violations };
@@ -502,7 +553,7 @@ export default function DemoPage() {
       clearTimeout(nextScan);
       clearTimeout(expiry);
     };
-  }, [step, examFinished, addLog, handleFinishExam]);
+  }, [step, examFinished, addLog, handleFinishExam, advanceGuide]);
 
   const handleRequestCamera = async () => {
     setIsRequestingPermission(true);
@@ -532,6 +583,7 @@ export default function DemoPage() {
     }
 
     setError('');
+    finishedRef.current = false;
     void enterFullscreen();
     setTrialMessage('Waiting for the camera to produce a frame…');
     setStep(3);
@@ -554,14 +606,15 @@ export default function DemoPage() {
   };
 
   const handleTurnOffCamera = useCallback(() => {
+    finishedRef.current = true;
     stopCameraStream();
-    finishedRef.current = false;
     exitDemoFullscreen();
     setFullscreenMessage('');
     setLiveConnected(false);
     setTrialMessage('');
     setExamFinished(false);
-    setShowFocusWarning(false);
+    setBrowserAlert('');
+    setGuideIndex(0);
     setShowCameraStep(false);
     setSessionDuration(0);
     setScanCount(0);
@@ -575,8 +628,8 @@ export default function DemoPage() {
   }, [addLog, stopCameraStream]);
 
   const handleResetDemo = () => {
+    finishedRef.current = true;
     stopCameraStream();
-    finishedRef.current = false;
     exitDemoFullscreen();
     setFullscreenMessage('');
     setLiveConnected(false);
@@ -585,7 +638,8 @@ export default function DemoPage() {
     setStep(1);
     setShowCameraStep(false);
     setDemoConsented(false);
-    setShowFocusWarning(false);
+    setBrowserAlert('');
+    setGuideIndex(0);
     setError('');
     setSelectedAnswers({});
     setCurrentQuestion(0);
@@ -643,6 +697,7 @@ export default function DemoPage() {
   }
 
   const isFlagged = liveResults?.status === 'FLAGGED';
+  const guideStep = scanCount < GUIDED_SCAN_LIMIT ? DEMO_GUIDE[guideIndex] : undefined;
   const violationsList = liveResults?.violations || [];
   const faceMissingAlert = violationsList.some((v) =>
     v.includes('Not Detected'),
@@ -870,7 +925,7 @@ export default function DemoPage() {
                 Camera Preview
               </h1>
               <p className="text-xs sm:text-sm text-muted text-center max-w-sm leading-relaxed mb-6">
-                Center your face in the preview before starting the live demo.
+                Center your face in the preview. Have a phone handy if you want to try object detection.
               </p>
 
               <div className="w-full aspect-[4/3] rounded-xl border border-border-strong bg-telemetry-bg overflow-hidden relative flex items-center justify-center mb-6">
@@ -969,6 +1024,39 @@ export default function DemoPage() {
                 {trialMessage && <p role="status" className="mb-3 text-xs text-muted">{trialMessage}</p>}
                 {fullscreenMessage && <p role="status" className="mb-3 text-xs text-muted">{fullscreenMessage}</p>}
                 {error && <p role="alert" className="mb-3 text-xs text-danger">{error}</p>}
+
+                <section aria-label="Live demo guide" className="mb-3 rounded-lg border border-border bg-surface-subtle p-3">
+                  <div aria-live="polite" aria-atomic="true">
+                    {guideStep && (
+                      <p className="mb-1 text-xs text-muted">Tip {guideIndex + 1} of {DEMO_GUIDE.length}</p>
+                    )}
+                    <h2 className="text-sm font-semibold text-foreground">
+                      {guideStep?.title || 'Keep testing on your own'}
+                    </h2>
+                    <p className="mt-1 text-xs leading-relaxed text-muted">
+                      {guideStep?.instructions || `Try another check or answer the sample questions. The report opens after ${MAX_DEMO_SCANS} scans.`}
+                    </p>
+                  </div>
+                  {guideStep && (
+                    <div className="mt-2 flex flex-wrap items-center gap-2">
+                      {guideIndex < DEMO_GUIDE.length - 1 && (
+                        <TactileButton variant="secondary" size="sm" onClick={() => advanceGuide(guideStep.id)}>
+                          Next tip
+                        </TactileButton>
+                      )}
+                      <TactileButton variant="secondary" size="sm" onClick={() => setGuideIndex(DEMO_GUIDE.length)}>
+                        Explore on my own
+                      </TactileButton>
+                    </div>
+                  )}
+                </section>
+
+                {browserAlert && (
+                  <p role="status" className="mb-3 flex items-center gap-2 rounded-lg border border-danger-border bg-danger-tint px-3 py-2 text-xs font-semibold text-danger">
+                    <AlertTriangle className="h-4 w-4 shrink-0" aria-hidden="true" />
+                    {browserAlert} · Added to the report
+                  </p>
+                )}
 
                 <div className="grid grid-cols-2 gap-3 mb-3 p-2.5 rounded-lg bg-surface-subtle border border-border">
                   <div>
@@ -1239,48 +1327,6 @@ export default function DemoPage() {
                 </div>
               </SurfaceCard>
             </div>
-
-            {/* Focus Loss Warning Modal */}
-            <AnimatePresence>
-              {showFocusWarning && (
-                <motion.div
-                  initial={{ opacity: 0 }}
-                  animate={{ opacity: 1 }}
-                  exit={{ opacity: 0 }}
-                  className="fixed inset-0 bg-slate-900/50 backdrop-blur-xs flex items-center justify-center z-50 p-6"
-                >
-                  <motion.div
-                    initial={{ scale: 0.96, y: 10 }}
-                    animate={{ scale: 1, y: 0 }}
-                    exit={{ scale: 0.96, y: 10 }}
-                    transition={{ duration: 0.2, ease: EDITORIAL_EASE }}
-                    className="bg-surface border-2 border-danger rounded-2xl p-6 sm:p-8 max-w-md w-full text-center shadow-lg"
-                  >
-                    <div className="w-12 h-12 rounded-full bg-danger-tint border border-danger-border flex items-center justify-center text-danger mx-auto mb-4">
-                      <AlertTriangle className="w-6 h-6" />
-                    </div>
-                    <h3 className="text-lg font-bold text-danger mb-2">
-                      Focus Lost Warning
-                    </h3>
-                    <p className="text-sm text-muted leading-relaxed mb-6">
-                      Exiting the exam tab or clicking outside the assessment
-                      window is logged as a violation in the proctoring journal.
-                    </p>
-                    <TactileButton
-                      variant="danger"
-                      size="md"
-                      onClick={() => {
-                        setShowFocusWarning(false);
-                        addLog('Focus returned to exam sheet.', 'info');
-                      }}
-                      className="w-full"
-                    >
-                      Return to Exam
-                    </TactileButton>
-                  </motion.div>
-                </motion.div>
-              )}
-            </AnimatePresence>
           </div>
         )}
 
