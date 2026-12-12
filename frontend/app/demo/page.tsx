@@ -44,16 +44,13 @@ const CAMERA_CHECK_MS = 250;
 const TRIAL_START_TIMEOUT_MS = 15_000;
 const API_URL = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:3001';
 const MAX_DEMO_SECONDS = 120;
-const GUIDED_SCAN_LIMIT = 8;
 
 const DEMO_GUIDE = [
-  { id: 'camera', title: 'Cover the camera', instructions: 'Cover the lens until a scan reports that no face is visible, then uncover it.' },
-  { id: 'phone', title: 'Show a phone', instructions: 'Hold your phone beside your face until the next scan can see it, then lower it.' },
-  { id: 'fullscreen', title: 'Exit fullscreen', instructions: 'Leave fullscreen using Esc or your browser’s fullscreen control. Keep the demo open.' },
-  { id: 'tab', title: 'Switch tabs', instructions: 'Switch to another browser tab, then return to see the alert.' },
+  { title: 'Cover the camera', instructions: 'During the live demo, cover the lens until a scan reports that no face is visible. Then uncover it.' },
+  { title: 'Show a phone', instructions: 'Hold your phone beside your face through the next live scan, then lower it.' },
+  { title: 'Exit fullscreen', instructions: 'During the live demo, press Esc or use your browser’s fullscreen control. Leaving fullscreen adds an alert to the report.' },
+  { title: 'Switch tabs', instructions: 'During the live demo, switch to another browser tab and return to see the alert.' },
 ] as const;
-
-type GuideStep = (typeof DEMO_GUIDE)[number]['id'];
 
 interface DemoProctorDetails {
   faceCount: number;
@@ -179,7 +176,7 @@ function formatTimeNow(): string {
 export default function DemoPage() {
   const isClient = useIsClient();
 
-  // Step: 1 (Consent), 2 (Camera Preview), 3 (Live Demo), 4 (Report)
+  // Step: 1 (Consent), 2 (Camera Preview and Guide), 3 (Live Demo), 4 (Report)
   const [step, setStep] = useState<1 | 2 | 3 | 4>(1);
   const logIdRef = useRef(1);
 
@@ -236,10 +233,6 @@ export default function DemoPage() {
     },
     [],
   );
-
-  const advanceGuide = useCallback((check: GuideStep) => {
-    setGuideIndex((index) => DEMO_GUIDE[index]?.id === check ? index + 1 : index);
-  }, []);
 
   const stopCameraStream = useCallback(() => {
     const webcam = webcamRef.current;
@@ -384,7 +377,6 @@ export default function DemoPage() {
       if (wasFullscreen && !fullscreen && !finishedRef.current) {
         clearTimeout(blurTimer);
         recordBrowserAlert('Fullscreen Exited', 'The demo left fullscreen during the assessment.');
-        advanceGuide('fullscreen');
       }
       wasFullscreen = fullscreen;
     };
@@ -393,7 +385,6 @@ export default function DemoPage() {
       clearTimeout(blurTimer);
       if (document.hidden && !finishedRef.current) {
         recordBrowserAlert('Exam Tab Hidden', 'The demo tab was no longer visible.');
-        advanceGuide('tab');
       }
     };
 
@@ -418,7 +409,7 @@ export default function DemoPage() {
       document.removeEventListener('fullscreenchange', handleFullscreenChange);
       document.removeEventListener('webkitfullscreenchange', handleFullscreenChange);
     };
-  }, [step, examFinished, addLog, advanceGuide]);
+  }, [step, examFinished, addLog]);
 
   // 2-minute hard timeout: auto-submit the exam
   useEffect(() => {
@@ -512,11 +503,6 @@ export default function DemoPage() {
         setLiveResults(result);
         setTrialMessage(`Live scan ${scans} of ${MAX_DEMO_SCANS} completed.`);
         addLog(`Live scan #${scans}: ${result.details.faceCount} face(s) detected.`, 'info');
-        if (result.details.faceCount === 0) {
-          advanceGuide('camera');
-        } else if (result.violations.some((violation) => /\b(phone|telephone)\b/i.test(violation))) {
-          advanceGuide('phone');
-        }
         const time = formatTimeNow();
         if (result.status === 'FLAGGED') {
           const frame = { scan: scans, time, image, violations: result.violations };
@@ -553,7 +539,7 @@ export default function DemoPage() {
       clearTimeout(nextScan);
       clearTimeout(expiry);
     };
-  }, [step, examFinished, addLog, handleFinishExam, advanceGuide]);
+  }, [step, examFinished, addLog, handleFinishExam]);
 
   const handleRequestCamera = async () => {
     setIsRequestingPermission(true);
@@ -697,7 +683,8 @@ export default function DemoPage() {
   }
 
   const isFlagged = liveResults?.status === 'FLAGGED';
-  const guideStep = scanCount < GUIDED_SCAN_LIMIT ? DEMO_GUIDE[guideIndex] : undefined;
+  const guideStep = DEMO_GUIDE[guideIndex];
+  const lastGuideTip = guideIndex === DEMO_GUIDE.length - 1;
   const violationsList = liveResults?.violations || [];
   const faceMissingAlert = violationsList.some((v) =>
     v.includes('Not Detected'),
@@ -707,7 +694,7 @@ export default function DemoPage() {
 
   const stepLabels = [
     { num: 1, label: 'Consent' },
-    { num: 2, label: 'Camera' },
+    { num: 2, label: 'Camera & Guide' },
     { num: 3, label: 'Live Demo' },
     { num: 4, label: 'Report' },
   ] as const;
@@ -911,7 +898,7 @@ export default function DemoPage() {
           </motion.div>
         )}
 
-        {/* ══════════ STEP 2: CAMERA PREVIEW ══════════ */}
+        {/* ══════════ STEP 2: CAMERA PREVIEW AND GUIDE ══════════ */}
         {step === 2 && (
           <motion.div
             key="step-2"
@@ -927,6 +914,37 @@ export default function DemoPage() {
               <p className="text-xs sm:text-sm text-muted text-center max-w-sm leading-relaxed mb-6">
                 Center your face in the preview. Have a phone handy if you want to try object detection.
               </p>
+
+              <section aria-label="Live demo guide" className="mb-5 w-full rounded-xl border border-border bg-surface-subtle p-4">
+                <div aria-live="polite" aria-atomic="true">
+                  <p className="mb-1 text-xs text-muted">Tip {guideIndex + 1} of {DEMO_GUIDE.length}</p>
+                  <h2 className="text-base font-semibold text-foreground">{guideStep.title}</h2>
+                  <p className="mt-1 text-sm leading-relaxed text-muted">{guideStep.instructions}</p>
+                </div>
+                <div className="mt-3 flex flex-wrap justify-end gap-2">
+                  {guideIndex > 0 && (
+                    <TactileButton variant="secondary" size="md" onClick={() => setGuideIndex(guideIndex - 1)}>
+                      Previous tip
+                    </TactileButton>
+                  )}
+                  {lastGuideTip ? (
+                    <TactileButton variant="primary" size="md" onClick={startDemo}>
+                      <Camera className="w-4 h-4" />
+                      Start Live Demo
+                    </TactileButton>
+                  ) : (
+                    <TactileButton variant="primary" size="md" onClick={() => setGuideIndex(guideIndex + 1)}>
+                      Next tip
+                      <ArrowRight className="w-4 h-4" />
+                    </TactileButton>
+                  )}
+                </div>
+                <p className="mt-2 text-xs text-muted">
+                  {lastGuideTip
+                    ? `The live demo opens fullscreen. Test on your own until the report opens after ${MAX_DEMO_SCANS} scans.`
+                    : 'Live scans start after the last tip.'}
+                </p>
+              </section>
 
               <div className="w-full aspect-[4/3] rounded-xl border border-border-strong bg-telemetry-bg overflow-hidden relative flex items-center justify-center mb-6">
                 <Webcam
@@ -958,22 +976,10 @@ export default function DemoPage() {
               )}
 
               <TactileButton
-                variant="primary"
-                size="lg"
-                onClick={startDemo}
-                className="w-full"
-              >
-                <Camera className="w-4 h-4" />
-                <span>Start Live Demo</span>
-              </TactileButton>
-              <p className="mt-2 text-center text-xs text-muted">
-                Opens fullscreen and scans about every three seconds. The report opens after {MAX_DEMO_SCANS} scans.
-              </p>
-              <TactileButton
                 variant="secondary"
                 size="md"
                 onClick={handleTurnOffCamera}
-                className="w-full mt-3"
+                className="w-full"
               >
                 <CameraOff className="w-4 h-4" />
                 <span>Turn Off Camera</span>
@@ -1025,31 +1031,9 @@ export default function DemoPage() {
                 {fullscreenMessage && <p role="status" className="mb-3 text-xs text-muted">{fullscreenMessage}</p>}
                 {error && <p role="alert" className="mb-3 text-xs text-danger">{error}</p>}
 
-                <section aria-label="Live demo guide" className="mb-3 rounded-lg border border-border bg-surface-subtle p-3">
-                  <div aria-live="polite" aria-atomic="true">
-                    {guideStep && (
-                      <p className="mb-1 text-xs text-muted">Tip {guideIndex + 1} of {DEMO_GUIDE.length}</p>
-                    )}
-                    <h2 className="text-sm font-semibold text-foreground">
-                      {guideStep?.title || 'Keep testing on your own'}
-                    </h2>
-                    <p className="mt-1 text-xs leading-relaxed text-muted">
-                      {guideStep?.instructions || `Try another check or answer the sample questions. The report opens after ${MAX_DEMO_SCANS} scans.`}
-                    </p>
-                  </div>
-                  {guideStep && (
-                    <div className="mt-2 flex flex-wrap items-center gap-2">
-                      {guideIndex < DEMO_GUIDE.length - 1 && (
-                        <TactileButton variant="secondary" size="sm" onClick={() => advanceGuide(guideStep.id)}>
-                          Next tip
-                        </TactileButton>
-                      )}
-                      <TactileButton variant="secondary" size="sm" onClick={() => setGuideIndex(DEMO_GUIDE.length)}>
-                        Explore on my own
-                      </TactileButton>
-                    </div>
-                  )}
-                </section>
+                <p className="mb-3 text-xs text-muted">
+                  Test on your own. The report opens after {MAX_DEMO_SCANS} scans.
+                </p>
 
                 {browserAlert && (
                   <p role="status" className="mb-3 flex items-center gap-2 rounded-lg border border-danger-border bg-danger-tint px-3 py-2 text-xs font-semibold text-danger">
