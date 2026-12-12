@@ -7,12 +7,10 @@ import React, {
   useRef,
   useState,
 } from 'react';
-import Image from 'next/image';
 import Link from 'next/link';
 import {
   AlertTriangle,
   ArrowRight,
-  ArrowUpRight,
   Camera,
   CheckCircle2,
   Eye,
@@ -26,6 +24,7 @@ import {
 import { AnimatePresence, motion } from 'framer-motion';
 import { AppHeader } from './components/AppHeader';
 import { BrandMark } from './components/BrandMark';
+import { FeatureShowcase } from './components/FeatureShowcase';
 import {
   EDITORIAL_EASE,
   Reveal,
@@ -46,34 +45,6 @@ type LabelAlign =
 const PREVIEW_VIDEO_SRC = '/media/v2/proctor_preview.mp4';
 const PREVIEW_POSTER_SRC = '/media/v2/proctor_preview_poster.png';
 const DEFAULT_VIDEO_DURATION = 20;
-
-const FEATURE_PREVIEWS = [
-  {
-    title: 'Create and share exams',
-    description: 'Write multiple-choice questions, mark the correct answers, and set the time limit and instructions. Share the exam ID with candidates when it’s ready.',
-    image: '/media/features/exam-builder.webp',
-    alt: 'ProctorPal exam builder with a time limit, candidate instructions, and a marked answer key',
-    width: 1320,
-    height: 1100,
-  },
-  {
-    title: 'Monitor candidate sessions',
-    description: 'See who’s active or has submitted, follow alerts as they arrive, and open flagged webcam frames for a closer look.',
-    image: '/media/features/live-proctoring.webp',
-    alt: 'Educator console showing the candidate roster and a feed with flagged webcam snapshots',
-    width: 1320,
-    height: 820,
-  },
-  {
-    title: 'Review the session report',
-    description: 'See completed scans, answered questions, and timestamped violations alongside the flagged webcam frames. In the public demo, you can also export the session summary as JSON.',
-    image: '/media/features/session-report.webp',
-    alt: 'Public demo report showing scan totals, a flagged phone snapshot, and an alerts journal with JSON export',
-    width: 672,
-    height: 903,
-    report: true,
-  },
-];
 
 const PHASE_NORMAL_END = 2.15;
 const PHASE_HEADPOSE_END = 6.35;
@@ -806,60 +777,7 @@ export default function HomePage() {
           </div>
         </section>
 
-        <section id="features" aria-labelledby="features-heading" className="scroll-mt-16 border-b border-border py-16 sm:py-20">
-          <div className="mx-auto max-w-7xl px-4 sm:px-6">
-            <Reveal>
-              <div className="mb-9 max-w-3xl">
-                <h2 id="features-heading" className="font-display text-3xl font-semibold tracking-tight text-slate-900 sm:text-4xl">
-                  From exam creation to evidence review
-                </h2>
-                <p className="mt-3 text-sm leading-relaxed text-slate-600 sm:text-base">
-                  These screenshots use sample data. Select any image to view it full size.
-                </p>
-              </div>
-            </Reveal>
-
-            <div className="grid gap-5 lg:grid-cols-2">
-              {FEATURE_PREVIEWS.map((feature) => (
-                <Reveal key={feature.title} className={feature.report ? 'lg:col-span-2' : undefined}>
-                  <article className={`h-full overflow-hidden rounded-2xl border border-border bg-surface shadow-sm ${feature.report ? 'grid items-center md:grid-cols-[minmax(0,0.9fr)_minmax(0,1.1fr)]' : 'flex flex-col'}`}>
-                    <div className={`p-5 sm:p-7 ${feature.report ? 'md:p-9 lg:p-12' : ''}`}>
-                      <h3 className="font-display text-xl font-semibold tracking-tight text-slate-900 sm:text-2xl">{feature.title}</h3>
-                      <p className="mt-2 max-w-lg text-sm leading-relaxed text-slate-600">{feature.description}</p>
-                      {feature.report && (
-                        <Link href="/demo" className="mt-4 inline-flex items-center gap-1.5 text-sm font-semibold text-blue-700 hover:text-blue-800 hover:underline">
-                          Try the live demo
-                          <ArrowRight className="h-4 w-4" aria-hidden="true" />
-                        </Link>
-                      )}
-                    </div>
-                    <div className={feature.report ? 'flex justify-center border-t border-border bg-surface-subtle p-4 sm:p-6 md:border-t-0 md:border-l' : 'mt-auto p-3 pt-0 sm:p-5 sm:pt-0'}>
-                      <a
-                        href={feature.image}
-                        target="_blank"
-                        rel="noreferrer"
-                        aria-label={`Open screenshot: ${feature.title}`}
-                        className={`group relative block overflow-hidden rounded-xl border border-border bg-surface-subtle focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700 ${feature.report ? 'w-full max-w-[22rem]' : 'aspect-[8/5]'}`}
-                      >
-                        <Image
-                          src={feature.image}
-                          alt={feature.alt}
-                          width={feature.width}
-                          height={feature.height}
-                          unoptimized
-                          className={`block w-full ${feature.report ? 'h-auto' : 'h-full object-cover object-[center_18%]'}`}
-                        />
-                        <span className="absolute right-2 top-2 inline-flex h-8 w-8 items-center justify-center rounded-lg border border-border bg-white text-slate-700 shadow-sm group-hover:text-blue-700">
-                          <ArrowUpRight className="h-4 w-4" aria-hidden="true" />
-                        </span>
-                      </a>
-                    </div>
-                  </article>
-                </Reveal>
-              ))}
-            </div>
-          </div>
-        </section>
+        <FeatureShowcase />
 
         {/* ══════════ DARK CONTRAST BAND: WHAT WE DETECT ══════════ */}
         <section className="bg-[#0B1120] text-white border-b border-slate-800 py-16 sm:py-20">
