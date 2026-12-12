@@ -1,7 +1,8 @@
 import type { PrismaService } from '../prisma/prisma.service';
 
 export const TRIAL_SCANS = 15;
-export const TRIAL_SECONDS = 60;
+// Allow time for the guided checks before the visitor starts automatic scans.
+export const TRIAL_SECONDS = 300;
 export const TRIAL_INTERVAL_MS = 3_000;
 
 const CALLS_PER_SCAN = 2;
