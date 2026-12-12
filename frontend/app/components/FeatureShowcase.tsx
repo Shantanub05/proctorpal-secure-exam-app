@@ -1,10 +1,14 @@
 'use client';
 
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState, type MouseEvent, type PointerEvent } from 'react';
 import Image from 'next/image';
 import Link from 'next/link';
-import { ArrowRight, ChevronLeft, ChevronRight, Maximize2, X } from 'lucide-react';
+import { ArrowRight, ChevronLeft, ChevronRight, Maximize2, Pause, Play, X } from 'lucide-react';
+import { useSafeReducedMotion } from './MotionPrimitives';
 import styles from './FeatureShowcase.module.css';
+
+const ROTATION_DELAY_MS = 5_000;
+const MIN_SWIPE_DISTANCE = 48;
 
 const FEATURES = [
   {
@@ -39,11 +43,76 @@ const FEATURES = [
 
 export function FeatureShowcase() {
   const [selectedIndex, setSelectedIndex] = useState(0);
+  const [autoplay, setAutoplay] = useState<boolean | null>(null);
+  const [inView, setInView] = useState(true);
+  const [touching, setTouching] = useState(false);
+  const [expanded, setExpanded] = useState(false);
+  const stage = useRef<HTMLDivElement>(null);
   const previewDialog = useRef<HTMLDialogElement>(null);
+  const swipeStart = useRef<{ x: number; y: number; id: number } | null>(null);
+  const suppressPreviewClick = useRef(false);
+  const prefersReducedMotion = useSafeReducedMotion();
   const feature = FEATURES[selectedIndex];
+  const autoplayEnabled = autoplay ?? !prefersReducedMotion;
+  const rotating = autoplayEnabled && inView && !touching && !expanded;
 
   const move = (direction: number) => {
     setSelectedIndex((index) => (index + direction + FEATURES.length) % FEATURES.length);
+  };
+
+  useEffect(() => {
+    if (!stage.current || typeof IntersectionObserver === 'undefined') return;
+
+    const observer = new IntersectionObserver(
+      ([entry]) => setInView(entry.intersectionRatio >= 0.35),
+      { threshold: 0.35 },
+    );
+    observer.observe(stage.current);
+    return () => observer.disconnect();
+  }, []);
+
+  useEffect(() => {
+    if (!rotating) return;
+
+    const timer = window.setTimeout(() => {
+      if (previewDialog.current?.open || swipeStart.current) return;
+      setSelectedIndex((index) => (index + 1) % FEATURES.length);
+    }, ROTATION_DELAY_MS);
+
+    return () => window.clearTimeout(timer);
+  }, [rotating, selectedIndex]);
+
+  const handlePointerDown = (event: PointerEvent<HTMLDivElement>) => {
+    suppressPreviewClick.current = false;
+    if (event.pointerType !== 'touch' || !event.isPrimary) return;
+    swipeStart.current = { x: event.clientX, y: event.clientY, id: event.pointerId };
+    setTouching(true);
+  };
+
+  const handlePointerEnd = (event: PointerEvent<HTMLDivElement>) => {
+    const start = swipeStart.current;
+    if (!start || start.id !== event.pointerId) return;
+    swipeStart.current = null;
+    setTouching(false);
+    if (event.type === 'pointercancel') return;
+
+    const horizontal = event.clientX - start.x;
+    const vertical = event.clientY - start.y;
+    if (Math.abs(horizontal) < MIN_SWIPE_DISTANCE || Math.abs(horizontal) <= Math.abs(vertical)) return;
+
+    suppressPreviewClick.current = true;
+    move(horizontal < 0 ? 1 : -1);
+  };
+
+  const openPreview = (event: MouseEvent<HTMLButtonElement>) => {
+    if (suppressPreviewClick.current && event.detail > 0) {
+      suppressPreviewClick.current = false;
+      return;
+    }
+    const dialog = previewDialog.current;
+    if (!dialog) return;
+    dialog.showModal();
+    setExpanded(true);
   };
 
   return (
@@ -85,14 +154,20 @@ export function FeatureShowcase() {
         </div>
 
         <div className="min-w-0">
-          <div className={styles.stage}>
+          <div
+            ref={stage}
+            className={styles.stage}
+            onPointerDown={handlePointerDown}
+            onPointerUp={handlePointerEnd}
+            onPointerCancel={handlePointerEnd}
+          >
             <div className={styles.laptop}>
               <div className={styles.lid}>
                 <button
                   type="button"
                   aria-label={`Expand screenshot: ${feature.title}`}
                   aria-haspopup="dialog"
-                  onClick={() => previewDialog.current?.showModal()}
+                  onClick={openPreview}
                   className={styles.display}
                 >
                   <Image
@@ -116,10 +191,18 @@ export function FeatureShowcase() {
           </div>
 
           <div className="mt-4 flex items-center justify-center gap-3" role="group" aria-label="Feature previews">
+            <button
+              type="button"
+              className={styles.arrow}
+              onClick={() => setAutoplay(!autoplayEnabled)}
+              aria-label={autoplayEnabled ? 'Pause slideshow' : 'Play slideshow'}
+            >
+              {autoplayEnabled ? <Pause className="h-4 w-4" aria-hidden="true" /> : <Play className="h-4 w-4" aria-hidden="true" />}
+            </button>
             <button type="button" className={styles.arrow} onClick={() => move(-1)} aria-label="Previous feature">
               <ChevronLeft className="h-5 w-5" aria-hidden="true" />
             </button>
-            <span aria-live="polite" className="min-w-10 text-center text-xs tabular-nums text-muted">
+            <span aria-live={rotating ? 'off' : 'polite'} className="min-w-10 text-center text-xs tabular-nums text-muted">
               {selectedIndex + 1} / {FEATURES.length}
             </span>
             <button type="button" className={styles.arrow} onClick={() => move(1)} aria-label="Next feature">
@@ -129,7 +212,7 @@ export function FeatureShowcase() {
         </div>
       </div>
 
-      <dialog ref={previewDialog} aria-labelledby="feature-preview-title" className={styles.dialog}>
+      <dialog ref={previewDialog} aria-labelledby="feature-preview-title" className={styles.dialog} onClose={() => setExpanded(false)}>
         <div className="flex items-center justify-between gap-3 border-b border-border bg-surface px-4 py-2.5 sm:px-5">
           <h3 id="feature-preview-title" className="text-sm font-semibold text-slate-900 sm:text-base">{feature.title}</h3>
           <button

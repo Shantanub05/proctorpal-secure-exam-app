@@ -5,6 +5,7 @@
   border: 1px solid #dcdfe4;
   border-radius: 1.5rem;
   padding: clamp(0.9rem, 3vw, 2.75rem) clamp(0.75rem, 2.7vw, 2.25rem);
+  touch-action: pan-y pinch-zoom;
   background:
     radial-gradient(ellipse at 62% 22%, #f5f8ff 0%, transparent 69%),
     linear-gradient(145deg, #e8edf5, #f0ede4);
