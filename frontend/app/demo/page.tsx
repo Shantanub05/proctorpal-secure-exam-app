@@ -93,7 +93,23 @@ interface DemoProctorResult {
 interface UnavailableDemoFrame {
   mode: 'unavailable';
   reason: string;
-  details: { warning: string };
+  details: { warning: string; retryAt?: string };
+}
+
+type DemoAvailability = { mode: 'live' } | { mode: 'unavailable'; warning: string; retryAt?: string };
+
+function formatDemoAvailability(warning: string, retryAt?: string) {
+  if (!retryAt) return warning;
+  const reset = new Date(retryAt);
+  if (Number.isNaN(reset.getTime())) return warning;
+  const formatted = reset.toLocaleString([], {
+    month: 'short',
+    day: 'numeric',
+    hour: 'numeric',
+    minute: '2-digit',
+    timeZoneName: 'short',
+  });
+  return `${warning} Try again after ${formatted}.`;
 }
 
 type FullscreenDocument = Document & {
@@ -209,6 +225,7 @@ export default function DemoPage() {
   const [demoConsented, setDemoConsented] = useState(false);
   const [showCameraStep, setShowCameraStep] = useState(false);
   const [error, setError] = useState('');
+  const [availabilityMessage, setAvailabilityMessage] = useState('');
 
   const webcamRef = useRef<Webcam>(null);
   const cameraPausedRef = useRef(false);
@@ -526,10 +543,14 @@ export default function DemoPage() {
             signal: controller.signal,
           });
           if (!response.ok) throw new Error('Trial could not start');
-          const trial = (await response.json()) as { token?: string; warning?: string };
+          const trial = (await response.json()) as DemoAvailability & { token?: string };
           if (controller.signal.aborted || finishedRef.current) return;
+          if (trial.mode === 'unavailable') {
+            endTrial(formatDemoAvailability(trial.warning, trial.retryAt));
+            return;
+          }
           if (!trial.token) {
-            endTrial(trial.warning || 'Live scanning is unavailable. Try again later.');
+            endTrial('Live scanning is unavailable. Try again later.');
             return;
           }
 
@@ -559,7 +580,7 @@ export default function DemoPage() {
           if (result.reason === 'interval') {
             nextScan = setTimeout(scan, CAMERA_CHECK_MS);
           } else {
-            endTrial(result.details.warning || 'Live scanning is unavailable.');
+            endTrial(formatDemoAvailability(result.details.warning, result.details.retryAt));
           }
           return;
         }
@@ -609,19 +630,35 @@ export default function DemoPage() {
   const handleRequestCamera = async () => {
     setIsRequestingPermission(true);
     setError('');
+    setAvailabilityMessage('');
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({ video: true });
-      stream.getTracks().forEach((track) => track.stop());
-      setHasPermission(true);
-      addLog('Camera access granted by user.', 'info');
+      const response = await fetch(`${API_URL}/api/proctor/demo/availability`, {
+        cache: 'no-store',
+        signal: AbortSignal.timeout(TRIAL_START_TIMEOUT_MS),
+      });
+      if (!response.ok) throw new Error('Availability check failed');
+      const availability = (await response.json()) as DemoAvailability;
+      if (availability.mode === 'unavailable') {
+        setAvailabilityMessage(formatDemoAvailability(availability.warning, availability.retryAt));
+        return;
+      }
+
+      if (hasPermission !== true) {
+        try {
+          const stream = await navigator.mediaDevices.getUserMedia({ video: true });
+          stream.getTracks().forEach((track) => track.stop());
+          setHasPermission(true);
+          addLog('Camera access granted by user.', 'info');
+        } catch {
+          setHasPermission(false);
+          setError('Webcam access was denied. Please grant camera permission to run the demo.');
+          addLog('Camera access denied or hardware not found.', 'alert');
+          return;
+        }
+      }
       setStep(2);
-    } catch (err) {
-      console.error('Camera permission denied:', err);
-      setHasPermission(false);
-      setError(
-        'Webcam access was denied. Please grant camera permission to run the demo.',
-      );
-      addLog('Camera access denied or hardware not found.', 'alert');
+    } catch {
+      setAvailabilityMessage('Could not check live demo availability. Try again shortly.');
     } finally {
       setIsRequestingPermission(false);
     }
@@ -705,6 +742,7 @@ export default function DemoPage() {
     setCameraPaused(false);
     setBrowserWarnings([]);
     setError('');
+    setAvailabilityMessage('');
     setSelectedAnswers({});
     setCurrentQuestion(0);
     setLogs([
@@ -765,6 +803,7 @@ export default function DemoPage() {
   const guideStep = DEMO_GUIDE[guideIndex];
   const violationsList = liveResults?.violations || [];
   const latestAlert = journal.at(-1)?.type;
+  const demoUnavailable = trialOutcome && !trialOutcome.complete && scanCount === 0 && journal.length === 0;
   const faceMissingAlert = violationsList.some((v) =>
     v.includes('Not Detected'),
   );
@@ -897,16 +936,12 @@ export default function DemoPage() {
                     <TactileButton
                       variant="primary"
                       size="lg"
-                      disabled={!demoConsented}
-                      onClick={() => {
-                        setError('');
-                        addLog('User consented and started camera for baseline setup.', 'info');
-                        setStep(2);
-                      }}
+                      disabled={!demoConsented || isRequestingPermission}
+                      onClick={handleRequestCamera}
                       className="w-full"
                     >
-                      <Camera className="w-4 h-4" />
-                      <span>Start Camera</span>
+                      {isRequestingPermission ? <Loader2 className="w-4 h-4 animate-spin" /> : <Camera className="w-4 h-4" />}
+                      <span>{isRequestingPermission ? 'Checking availability…' : 'Start Camera'}</span>
                       <ArrowRight className="w-4 h-4" />
                     </TactileButton>
                   ) : (
@@ -971,6 +1006,12 @@ export default function DemoPage() {
                     Back to consent
                   </button>
                 </>
+              )}
+              {availabilityMessage && (
+                <p role="alert" className="mt-4 flex items-start gap-2 rounded-xl border border-warning-border bg-warning-tint p-3 text-sm text-foreground">
+                  <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-warning" aria-hidden="true" />
+                  {availabilityMessage}
+                </p>
               )}
             </SurfaceCard>
           </motion.div>
@@ -1447,7 +1488,16 @@ export default function DemoPage() {
         )}
 
         {/* ══════════ STEP 4: SUMMARY REPORT ══════════ */}
-        {step === 4 && (
+        {step === 4 && demoUnavailable && (
+          <SurfaceCard className="w-full max-w-lg p-6 sm:p-8">
+            <h1 className="text-2xl font-bold tracking-tight text-foreground">Live Demo Unavailable</h1>
+            <p role="status" className="mt-3 text-sm leading-relaxed text-muted">{trialOutcome.message}</p>
+            <TactileButton variant="secondary" size="md" onClick={handleResetDemo} className="mt-5">
+              Back to demo setup
+            </TactileButton>
+          </SurfaceCard>
+        )}
+        {step === 4 && !demoUnavailable && (
           <motion.div
             key="step-4"
             initial={{ opacity: 0, y: 12 }}
@@ -1460,7 +1510,7 @@ export default function DemoPage() {
                 <div>
                   <StatusIndicator
                     label={trialOutcome && !trialOutcome.complete
-                      ? (scanCount ? 'Demo Ended Early' : 'Live Demo Unavailable')
+                      ? 'Demo Ended Early'
                       : 'Demo Session Complete'}
                     tone={trialOutcome && !trialOutcome.complete ? 'warning' : 'ok'}
                     className="mb-2"

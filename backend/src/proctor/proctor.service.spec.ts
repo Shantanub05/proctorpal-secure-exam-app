@@ -7,7 +7,7 @@ import { NotFoundException, ForbiddenException } from '@nestjs/common';
 import { DetectFacesCommand, DetectLabelsCommand, RekognitionClient } from '@aws-sdk/client-rekognition';
 import { GetObjectCommand, PutObjectCommand, S3Client } from '@aws-sdk/client-s3';
 import { ProctorGateway } from './proctor.gateway';
-import { reserveRekognitionScan } from './rekognition-quota';
+import { getLiveScanResetAt, reserveRekognitionScan } from './rekognition-quota';
 
 const mockSendRekognition = jest.fn();
 const mockSendS3 = jest.fn();
@@ -82,6 +82,9 @@ describe('ProctorService', () => {
     violationImage: {
       findUnique: jest.fn(),
     },
+    rekognitionQuota: {
+      findMany: jest.fn(),
+    },
   };
 
   const mockConfigService = {
@@ -97,6 +100,7 @@ describe('ProctorService', () => {
 
   beforeEach(async () => {
     jest.mocked(reserveRekognitionScan).mockResolvedValue('reserved');
+    mockPrismaService.rekognitionQuota.findMany.mockResolvedValue([]);
     const module: TestingModule = await Test.createTestingModule({
       providers: [
         ProctorService,
@@ -254,6 +258,36 @@ describe('ProctorService', () => {
       .resolves.toMatchObject({ mode: 'unavailable', reason: 'limit' });
     await expect(service.analyzeFrame('session-uuid', 'image', 'candidate-uuid'))
       .resolves.toMatchObject({ status: 'UNAVAILABLE', reason: 'limit' });
+    expect(mockSendRekognition).not.toHaveBeenCalled();
+  });
+
+  it('reports the later reset when the daily and monthly scan limits are both reached', async () => {
+    const now = new Date('2026-12-12T09:00:00.000Z');
+    mockPrismaService.rekognitionQuota.findMany
+      .mockResolvedValueOnce([{ key: 'day:2026-12-12', used: 200 }])
+      .mockResolvedValueOnce([{ key: 'day:2026-12-12', used: 200 }, { key: 'month:2026-12', used: 2000 }]);
+
+    await expect(getLiveScanResetAt(prisma, now)).resolves.toBe('2026-12-13T00:00:00.000Z');
+    await expect(getLiveScanResetAt(prisma, now)).resolves.toBe('2027-01-01T00:00:00.000Z');
+    expect(reserveRekognitionScan).not.toHaveBeenCalled();
+    expect(mockSendRekognition).not.toHaveBeenCalled();
+  });
+
+  it('reports the reset before issuing a demo token or reserving a scan', async () => {
+    const today = new Date().toISOString().slice(0, 10);
+    mockPrismaService.rekognitionQuota.findMany.mockResolvedValue([{ key: `day:${today}`, used: 200 }]);
+    const sign = jest.spyOn(jwtService, 'signAsync');
+
+    const availability = await service.getDemoAvailability();
+    expect(availability).toMatchObject({
+      mode: 'unavailable',
+      reason: 'limit',
+      retryAt: expect.any(String),
+    });
+    await expect(service.startDemoTrial()).resolves.toMatchObject(availability);
+    expect(sign).not.toHaveBeenCalled();
+    sign.mockRestore();
+    expect(reserveRekognitionScan).not.toHaveBeenCalled();
     expect(mockSendRekognition).not.toHaveBeenCalled();
   });
 

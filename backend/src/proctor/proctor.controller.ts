@@ -32,6 +32,12 @@ export class ProctorController {
     return this.proctorService.analyzeDemoFrame(dto.image, dto.trialToken);
   }
 
+  @Get('demo/availability')
+  @Header('Cache-Control', 'no-store')
+  getDemoAvailability() {
+    return this.proctorService.getDemoAvailability();
+  }
+
   @Post('demo/trial')
   @HttpCode(HttpStatus.OK)
   startDemoTrial() {

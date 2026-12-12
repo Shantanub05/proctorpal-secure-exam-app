@@ -7,7 +7,7 @@ import { JwtService } from '@nestjs/jwt';
 import { createHmac, randomBytes, randomUUID } from 'crypto';
 import { ProctorGateway } from './proctor.gateway';
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
-import { reserveRekognitionScan, TRIAL_SECONDS } from './rekognition-quota';
+import { getLiveScanResetAt, reserveRekognitionScan, TRIAL_SECONDS } from './rekognition-quota';
 
 const EVIDENCE_LINK_TTL = 900;
 const POSTGRES_EVIDENCE_PREFIX = 'postgres:';
@@ -279,8 +279,23 @@ export class ProctorService {
     return updatedSession;
   }
 
+  async getDemoAvailability() {
+    if (!this.rekognitionEnabled) return { mode: 'unavailable', reason: 'disabled', warning: LIVE_DISABLED } as const;
+    try {
+      const retryAt = await getLiveScanResetAt(this.prisma);
+      if (retryAt) {
+        return { mode: 'unavailable', reason: 'limit', warning: LIVE_LIMIT, retryAt } as const;
+      }
+      return { mode: 'live' } as const;
+    } catch (error) {
+      console.warn('Live scan availability check failed:', error instanceof Error ? error.name : 'Unknown error');
+      return { mode: 'unavailable', reason: 'error', warning: LIVE_ERROR } as const;
+    }
+  }
+
   async startDemoTrial() {
-    if (!this.rekognitionEnabled) return { mode: 'unavailable', warning: LIVE_DISABLED };
+    const availability = await this.getDemoAvailability();
+    if (availability.mode !== 'live') return { ...availability, token: undefined };
     const token = await this.jwtService.signAsync({}, {
       secret: this.trialSecret,
       subject: randomUUID(),
@@ -290,12 +305,12 @@ export class ProctorService {
     return { mode: 'live', token };
   }
 
-  private unavailableDemoFrame(reason: string, warning: string) {
+  private unavailableDemoFrame(reason: string, warning: string, retryAt?: string) {
     return {
       mode: 'unavailable',
       status: 'UNAVAILABLE',
       reason,
-      details: { warning },
+      details: { warning, ...(retryAt && { retryAt }) },
     };
   }
 
@@ -321,7 +336,11 @@ export class ProctorService {
     let headPoseViolation = '';
 
     const scan = await this.scanWithRekognition(imageBuffer, trialId);
-    if (!scan.ok) return this.unavailableDemoFrame(scan.reason, scan.warning);
+    if (!scan.ok) {
+      const availability = scan.reason === 'limit' ? await this.getDemoAvailability() : undefined;
+      const retryAt = availability?.mode === 'unavailable' && availability.reason === 'limit' ? availability.retryAt : undefined;
+      return this.unavailableDemoFrame(scan.reason, scan.warning, retryAt);
+    }
     const { faceRes, labelRes } = scan;
     const faceCount = faceRes.FaceDetails?.length || 0;
     let yaw = 0;

@@ -1,13 +1,37 @@
 import type { PrismaService } from '../prisma/prisma.service';
 
 export const TRIAL_SCANS = 15;
-// Allow time for the guided checks before the visitor starts automatic scans.
+// Give visitors time to pause and resume within the same trial.
 export const TRIAL_SECONDS = 300;
 export const TRIAL_INTERVAL_MS = 3_000;
 
 const CALLS_PER_SCAN = 2;
 const DAILY_SCANS = 100;
 const MONTHLY_SCANS = 1_000;
+
+function sharedScanBuckets(now: Date) {
+  const date = now.toISOString();
+  const year = now.getUTCFullYear();
+  const month = now.getUTCMonth();
+  return [
+    { key: `month:${date.slice(0, 7)}`, scans: MONTHLY_SCANS, resetAt: new Date(Date.UTC(year, month + 1, 1)) },
+    { key: `day:${date.slice(0, 10)}`, scans: DAILY_SCANS, resetAt: new Date(Date.UTC(year, month, now.getUTCDate() + 1)) },
+  ];
+}
+
+export async function getLiveScanResetAt(prisma: PrismaService, now = new Date()) {
+  const buckets = sharedScanBuckets(now);
+  const usage = await prisma.rekognitionQuota.findMany({
+    where: { key: { in: buckets.map((bucket) => bucket.key) } },
+    select: { key: true, used: true },
+  });
+
+  // If both limits are reached, the end of the month is the first time scans are available again.
+  const exhausted = buckets.find((bucket) =>
+    (usage.find((row) => row.key === bucket.key)?.used ?? 0) + CALLS_PER_SCAN > bucket.scans * CALLS_PER_SCAN,
+  );
+  return exhausted?.resetAt.toISOString();
+}
 
 class ScanLimitReached extends Error {
   constructor(readonly reason: 'limit' | 'interval') {
@@ -19,12 +43,8 @@ export async function reserveRekognitionScan(prisma: PrismaService, trialId?: st
   try {
     return await prisma.$transaction(async (tx) => {
       const now = new Date();
-      const date = now.toISOString();
-      const buckets = [
-        { key: `month:${date.slice(0, 7)}`, scans: MONTHLY_SCANS },
-        { key: `day:${date.slice(0, 10)}`, scans: DAILY_SCANS },
-      ];
-      if (trialId) buckets.push({ key: `trial:${trialId}`, scans: TRIAL_SCANS });
+      const sharedBuckets = sharedScanBuckets(now);
+      const buckets = trialId ? [...sharedBuckets, { key: `trial:${trialId}`, scans: TRIAL_SCANS }] : sharedBuckets;
 
       // Update shared counters in the same order and roll back all updates on rejection.
       for (const bucket of buckets) {
