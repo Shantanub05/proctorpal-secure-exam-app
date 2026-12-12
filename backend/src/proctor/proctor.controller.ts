@@ -29,7 +29,13 @@ export class ProctorController {
   @Post('demo')
   @HttpCode(HttpStatus.OK)
   async analyzeDemoFrame(@Body() dto: AnalyzeDemoFrameDto) {
-    return this.proctorService.analyzeDemoFrame(dto.image);
+    return this.proctorService.analyzeDemoFrame(dto.image, dto.trialToken);
+  }
+
+  @Post('demo/trial')
+  @HttpCode(HttpStatus.OK)
+  startDemoTrial() {
+    return this.proctorService.startDemoTrial();
   }
 
   @Post('disqualify')

@@ -7,13 +7,20 @@ import { JwtService } from '@nestjs/jwt';
 import { createHmac, randomBytes, randomUUID } from 'crypto';
 import { ProctorGateway } from './proctor.gateway';
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
+import { reserveRekognitionScan, TRIAL_SECONDS } from './rekognition-quota';
 
 const EVIDENCE_LINK_TTL = 900;
 const POSTGRES_EVIDENCE_PREFIX = 'postgres:';
+const TRIAL_AUDIENCE = 'proctorpal-demo-trial';
+const LIVE_DISABLED = 'Live proctoring is disabled.';
+const LIVE_LIMIT = 'The live scan limit has been reached.';
+const LIVE_ERROR = 'Live proctoring is temporarily unavailable.';
 
 @Injectable()
 export class ProctorService {
   private readonly rekognitionClient: RekognitionClient;
+  private readonly rekognitionEnabled: boolean;
+  private readonly trialSecret: string;
   private readonly s3Client: S3Client;
   private readonly bucketName: string;
   private readonly evidenceStorage: 's3' | 'postgres';
@@ -29,16 +36,19 @@ export class ProctorService {
     const region = this.configService.get<string>('AWS_REGION') || 'us-east-1';
     const accessKeyId = this.configService.get<string>('AWS_ACCESS_KEY_ID');
     const secretAccessKey = this.configService.get<string>('AWS_SECRET_ACCESS_KEY');
+    const sessionToken = this.configService.get<string>('AWS_SESSION_TOKEN') || undefined;
 
     const awsCredentials = accessKeyId && secretAccessKey ? {
       credentials: {
         accessKeyId,
         secretAccessKey,
+        ...(sessionToken && { sessionToken }),
       },
       region,
     } : { region };
 
-    this.rekognitionClient = new RekognitionClient(awsCredentials);
+    this.rekognitionClient = new RekognitionClient({ ...awsCredentials, maxAttempts: 1 });
+    this.rekognitionEnabled = this.configService.get<string>('REKOGNITION_ENABLED') === 'true';
 
     const evidenceStorage = this.configService.get<string>('EVIDENCE_STORAGE') || 's3';
     if (evidenceStorage !== 's3' && evidenceStorage !== 'postgres') {
@@ -49,6 +59,9 @@ export class ProctorService {
     // Separate evidence link signatures from authentication tokens.
     this.evidenceSecret = jwtSecret
       ? createHmac('sha256', jwtSecret).update('proctorpal:evidence:v1').digest('hex')
+      : randomBytes(32).toString('hex');
+    this.trialSecret = jwtSecret
+      ? createHmac('sha256', jwtSecret).update(TRIAL_AUDIENCE).digest('hex')
       : randomBytes(32).toString('hex');
     this.publicApiUrl = this.configService.get<string>('API_PUBLIC_URL')
       || `http://localhost:${this.configService.get<string>('PORT') || '3001'}`;
@@ -74,6 +87,33 @@ export class ProctorService {
         ? { accessKeyId: storageAccessKeyId, secretAccessKey: storageSecretAccessKey }
         : awsCredentials.credentials,
     });
+  }
+
+  private async scanWithRekognition(image: Buffer, trialId?: string) {
+    if (!this.rekognitionEnabled) return { ok: false, reason: 'disabled', warning: LIVE_DISABLED } as const;
+
+    try {
+      const reservation = await reserveRekognitionScan(this.prisma, trialId);
+      if (reservation === 'interval') {
+        return { ok: false, reason: 'interval', warning: 'Wait six seconds between live scans.' } as const;
+      }
+      if (reservation === 'limit') return { ok: false, reason: 'limit', warning: LIVE_LIMIT } as const;
+
+      const [faceRes, labelRes] = await Promise.all([
+        this.rekognitionClient.send(new DetectFacesCommand({
+          Image: { Bytes: image },
+          Attributes: ['ALL'],
+        })),
+        this.rekognitionClient.send(new DetectLabelsCommand({
+          Image: { Bytes: image },
+          MinConfidence: 55,
+        })),
+      ]);
+      return { ok: true, faceRes, labelRes } as const;
+    } catch (error) {
+      console.warn('Live proctoring failed:', error instanceof Error ? error.name : 'Unknown error');
+      return { ok: false, reason: 'error', warning: LIVE_ERROR } as const;
+    }
   }
 
   async analyzeFrame(sessionId: string, base64Image: string, candidateId: string) {
@@ -110,71 +150,53 @@ export class ProctorService {
     let faceViolation = '';
     let objectViolation = '';
     let headPoseViolation = '';
-    let rawDetails: any = {};
+    const scan = await this.scanWithRekognition(imageBuffer);
+    if (!scan.ok) {
+      return { status: 'UNAVAILABLE', violations: [], reason: scan.reason, message: scan.warning };
+    }
+    const { faceRes, labelRes } = scan;
+    const rawDetails = {
+      faces: faceRes.FaceDetails || [],
+      labels: labelRes.Labels || [],
+    };
 
-    try {
-      // Run face detection and label detection in parallel
-      const [faceRes, labelRes] = await Promise.all([
-        this.rekognitionClient.send(
-          new DetectFacesCommand({
-            Image: { Bytes: imageBuffer },
-            Attributes: ['ALL'],
-          }),
-        ),
-        this.rekognitionClient.send(
-          new DetectLabelsCommand({
-            Image: { Bytes: imageBuffer },
-            MinConfidence: 55,
-          }),
-        ),
-      ]);
+    // 1. Face Count Analysis
+    const faceCount = faceRes.FaceDetails?.length || 0;
+    if (faceCount === 0) {
+      faceViolation = 'Face Not Detected';
+    } else if (faceCount > 1) {
+      faceViolation = 'Multiple People Detected';
+    }
 
-      rawDetails = {
-        faces: faceRes.FaceDetails || [],
-        labels: labelRes.Labels || [],
-      };
+    // 2. Head Pose Yaw/Pitch Analysis (only if exactly 1 face is present)
+    if (faceCount === 1) {
+      const pose = faceRes.FaceDetails?.[0]?.Pose;
+      if (pose) {
+        const yaw = pose.Yaw || 0;
+        const pitch = pose.Pitch || 0;
 
-      // 1. Face Count Analysis
-      const faceCount = faceRes.FaceDetails?.length || 0;
-      if (faceCount === 0) {
-        faceViolation = 'Face Not Detected';
-      } else if (faceCount > 1) {
-        faceViolation = 'Multiple People Detected';
-      }
+        // Deviances greater than 15 degrees are flagged
+        if (Math.abs(yaw) > 15 || Math.abs(pitch) > 15) {
+          let direction = '';
+          if (yaw < -15) direction += 'Right';
+          else if (yaw > 15) direction += 'Left';
 
-      // 2. Head Pose Yaw/Pitch Analysis (only if exactly 1 face is present)
-      if (faceCount === 1) {
-        const pose = faceRes.FaceDetails?.[0]?.Pose;
-        if (pose) {
-          const yaw = pose.Yaw || 0;
-          const pitch = pose.Pitch || 0;
+          if (pitch < -15) direction += (direction ? ' & ' : '') + 'Down';
+          else if (pitch > 15) direction += (direction ? ' & ' : '') + 'Up';
 
-          // Deviances greater than 15 degrees are flagged
-          if (Math.abs(yaw) > 15 || Math.abs(pitch) > 15) {
-            let direction = '';
-            if (yaw < -15) direction += 'Right';
-            else if (yaw > 15) direction += 'Left';
-
-            if (pitch < -15) direction += (direction ? ' & ' : '') + 'Down';
-            else if (pitch > 15) direction += (direction ? ' & ' : '') + 'Up';
-
-            headPoseViolation = `Candidate looking away (${direction})`;
-          }
+          headPoseViolation = `Candidate looking away (${direction})`;
         }
       }
+    }
 
-      // 3. Prohibited Object Labels Analysis
-      const prohibitedLabels = ['Mobile Phone', 'Cell Phone', 'Telephone', 'Phone', 'Headphones', 'Earphones', 'Earphone', 'Headset'];
-      const detectedProhibited = labelRes.Labels?.filter((label) =>
-        prohibitedLabels.includes(label.Name || ''),
-      );
+    // 3. Prohibited Object Labels Analysis
+    const prohibitedLabels = ['Mobile Phone', 'Cell Phone', 'Telephone', 'Phone', 'Headphones', 'Earphones', 'Earphone', 'Headset'];
+    const detectedProhibited = labelRes.Labels?.filter((label) =>
+      prohibitedLabels.includes(label.Name || ''),
+    );
 
-      if (detectedProhibited && detectedProhibited.length > 0) {
-        objectViolation = `${detectedProhibited.map((l) => l.Name).join(', ')} Detected`;
-      }
-    } catch (awsError) {
-      // Degrade gracefully if credentials are missing or API fails (e.g. during local offline testing)
-      console.warn('AWS Rekognition error:', awsError.message);
+    if (detectedProhibited && detectedProhibited.length > 0) {
+      objectViolation = `${detectedProhibited.map((l) => l.Name).join(', ')} Detected`;
     }
 
     const violations = [faceViolation, objectViolation, headPoseViolation].filter(Boolean);
@@ -191,7 +213,7 @@ export class ProctorService {
           sessionId,
           reason: violationReason,
           imageUrl: storageKey,
-          details: rawDetails,
+          details: JSON.parse(JSON.stringify(rawDetails)),
           ...(evidenceId && {
             evidence: {
               create: {
@@ -257,7 +279,41 @@ export class ProctorService {
     return updatedSession;
   }
 
-  async analyzeDemoFrame(base64Image: string) {
+  async startDemoTrial() {
+    if (!this.rekognitionEnabled) return { mode: 'simulation', warning: LIVE_DISABLED };
+    const token = await this.jwtService.signAsync({}, {
+      secret: this.trialSecret,
+      subject: randomUUID(),
+      audience: TRIAL_AUDIENCE,
+      expiresIn: TRIAL_SECONDS,
+    });
+    return { mode: 'live', token };
+  }
+
+  private simulatedDemoFrame(reason: string, warning: string) {
+    return {
+      mode: 'simulation',
+      status: 'OK',
+      reason,
+      violations: [],
+      details: { faceCount: 1, yaw: 0, pitch: 0, detectedLabels: [], warning },
+    };
+  }
+
+  async analyzeDemoFrame(base64Image: string, trialToken?: string) {
+    if (!this.rekognitionEnabled) return this.simulatedDemoFrame('disabled', LIVE_DISABLED);
+    if (!trialToken) return this.simulatedDemoFrame('opt-in', 'Simulation is active.');
+    let trialId: string;
+    try {
+      const claims = await this.jwtService.verifyAsync<{ sub: string }>(trialToken, {
+        secret: this.trialSecret,
+        audience: TRIAL_AUDIENCE,
+      });
+      trialId = claims.sub;
+    } catch {
+      return this.simulatedDemoFrame('expired', 'The live trial has ended.');
+    }
+
     const cleanBase64 = base64Image.replace(/^data:image\/\w+;base64,/, '');
     const imageBuffer = Buffer.from(cleanBase64, 'base64');
 
@@ -265,72 +321,52 @@ export class ProctorService {
     let objectViolation = '';
     let headPoseViolation = '';
 
-    let faceCount = 0;
+    const scan = await this.scanWithRekognition(imageBuffer, trialId);
+    if (!scan.ok) return this.simulatedDemoFrame(scan.reason, scan.warning);
+    const { faceRes, labelRes } = scan;
+    const faceCount = faceRes.FaceDetails?.length || 0;
     let yaw = 0;
     let pitch = 0;
-    let detectedLabels: string[] = [];
+    const detectedLabels = labelRes.Labels?.map(l => l.Name || '') || [];
 
-    try {
-      const [faceRes, labelRes] = await Promise.all([
-        this.rekognitionClient.send(
-          new DetectFacesCommand({
-            Image: { Bytes: imageBuffer },
-            Attributes: ['ALL'],
-          }),
-        ),
-        this.rekognitionClient.send(
-          new DetectLabelsCommand({
-            Image: { Bytes: imageBuffer },
-            MinConfidence: 55,
-          }),
-        ),
-      ]);
+    if (faceCount === 0) {
+      faceViolation = 'Face Not Detected';
+    } else if (faceCount > 1) {
+      faceViolation = 'Multiple People Detected';
+    }
 
-      faceCount = faceRes.FaceDetails?.length || 0;
-      if (faceCount === 0) {
-        faceViolation = 'Face Not Detected';
-      } else if (faceCount > 1) {
-        faceViolation = 'Multiple People Detected';
-      }
+    if (faceCount === 1) {
+      const pose = faceRes.FaceDetails?.[0]?.Pose;
+      if (pose) {
+        yaw = pose.Yaw || 0;
+        pitch = pose.Pitch || 0;
 
-      if (faceCount === 1) {
-        const pose = faceRes.FaceDetails?.[0]?.Pose;
-        if (pose) {
-          yaw = pose.Yaw || 0;
-          pitch = pose.Pitch || 0;
+        if (Math.abs(yaw) > 15 || Math.abs(pitch) > 15) {
+          let direction = '';
+          if (yaw < -15) direction += 'Right';
+          else if (yaw > 15) direction += 'Left';
 
-          if (Math.abs(yaw) > 15 || Math.abs(pitch) > 15) {
-            let direction = '';
-            if (yaw < -15) direction += 'Right';
-            else if (yaw > 15) direction += 'Left';
+          if (pitch < -15) direction += (direction ? ' & ' : '') + 'Down';
+          else if (pitch > 15) direction += (direction ? ' & ' : '') + 'Up';
 
-            if (pitch < -15) direction += (direction ? ' & ' : '') + 'Down';
-            else if (pitch > 15) direction += (direction ? ' & ' : '') + 'Up';
-
-            headPoseViolation = `Looking Away (${direction})`;
-          }
+          headPoseViolation = `Looking Away (${direction})`;
         }
       }
+    }
 
-      const prohibitedLabels = ['Mobile Phone', 'Cell Phone', 'Telephone', 'Phone', 'Headphones', 'Earphones', 'Earphone', 'Headset'];
-      const detectedProhibited = labelRes.Labels?.filter((label) =>
-        prohibitedLabels.includes(label.Name || '')
-      ) || [];
+    const prohibitedLabels = ['Mobile Phone', 'Cell Phone', 'Telephone', 'Phone', 'Headphones', 'Earphones', 'Earphone', 'Headset'];
+    const detectedProhibited = labelRes.Labels?.filter((label) =>
+      prohibitedLabels.includes(label.Name || '')
+    ) || [];
 
-      detectedLabels = labelRes.Labels?.map(l => l.Name || '') || [];
-
-      if (detectedProhibited.length > 0) {
-        objectViolation = `${detectedProhibited.map((l) => l.Name).join(', ')} Detected`;
-      }
-    } catch (awsError) {
-      console.warn('Demo AWS Rekognition error:', awsError.message);
-      // Soft-mock behavior if region/keys are not configured yet, so code works out-of-the-box locally
-      faceCount = 1;
+    if (detectedProhibited.length > 0) {
+      objectViolation = `${detectedProhibited.map((l) => l.Name).join(', ')} Detected`;
     }
 
     const violations = [faceViolation, objectViolation, headPoseViolation].filter(Boolean);
 
     return {
+      mode: 'live',
       status: violations.length > 0 ? 'FLAGGED' : 'OK',
       violations,
       details: {

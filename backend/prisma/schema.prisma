@@ -93,3 +93,9 @@ model ViolationImage {
   contentType    String
   bytes          Bytes
 }
+
+model RekognitionQuota {
+  key        String   @id
+  used       Int
+  lastScanAt DateTime
+}

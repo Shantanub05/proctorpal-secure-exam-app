@@ -7,6 +7,7 @@ import { NotFoundException, ForbiddenException } from '@nestjs/common';
 import { DetectFacesCommand, DetectLabelsCommand, RekognitionClient } from '@aws-sdk/client-rekognition';
 import { GetObjectCommand, PutObjectCommand, S3Client } from '@aws-sdk/client-s3';
 import { ProctorGateway } from './proctor.gateway';
+import { reserveRekognitionScan } from './rekognition-quota';
 
 const mockSendRekognition = jest.fn();
 const mockSendS3 = jest.fn();
@@ -14,6 +15,11 @@ const mockProctorGateway = {
   sendViolationLog: jest.fn(),
   sendDisqualification: jest.fn(),
 };
+
+jest.mock('./rekognition-quota', () => ({
+  ...jest.requireActual('./rekognition-quota'),
+  reserveRekognitionScan: jest.fn(),
+}));
 
 jest.mock('@aws-sdk/client-rekognition', () => {
   return {
@@ -80,6 +86,7 @@ describe('ProctorService', () => {
 
   const mockConfigService = {
     get: jest.fn((key: string) => {
+      if (key === 'REKOGNITION_ENABLED') return 'true';
       if (key === 'AWS_REGION') return 'us-east-1';
       if (key === 'AWS_ACCESS_KEY_ID') return 'key';
       if (key === 'AWS_SECRET_ACCESS_KEY') return 'secret';
@@ -89,6 +96,7 @@ describe('ProctorService', () => {
   };
 
   beforeEach(async () => {
+    jest.mocked(reserveRekognitionScan).mockResolvedValue('reserved');
     const module: TestingModule = await Test.createTestingModule({
       providers: [
         ProctorService,
@@ -145,6 +153,7 @@ describe('ProctorService', () => {
     expect(RekognitionClient).toHaveBeenLastCalledWith({
       region: 'ap-south-1',
       credentials: { accessKeyId: 'aws-key', secretAccessKey: 'aws-secret' },
+      maxAttempts: 1,
     });
     expect(S3Client).toHaveBeenLastCalledWith({
       endpoint: 'https://account.r2.cloudflarestorage.com',
@@ -175,6 +184,7 @@ describe('ProctorService', () => {
 
   it('stores evidence bytes in PostgreSQL and signs a link scoped to that image', async () => {
     const postgres = new ProctorService(prisma, new ConfigService({
+      REKOGNITION_ENABLED: 'true',
       EVIDENCE_STORAGE: 'postgres',
       API_PUBLIC_URL: 'https://api.example.test',
       JWT_SECRET: 'test-authentication-secret',
@@ -212,6 +222,54 @@ describe('ProctorService', () => {
     await expect(postgres.getStoredEvidence('another-image', token)).rejects.toThrow(NotFoundException);
     await expect(jwtService.verifyAsync(token!, { secret: 'test-authentication-secret' })).rejects.toThrow();
     expect(mockPrismaService.violationImage.findUnique).toHaveBeenCalledTimes(1);
+  });
+
+  it('uses no paid calls for implicit demo traffic or when live checks are disabled', async () => {
+    const disabled = new ProctorService(prisma, new ConfigService(), gateway, jwtService);
+    mockPrismaService.examSession.findUnique.mockResolvedValueOnce(mockSession);
+
+    await expect(service.analyzeDemoFrame('image')).resolves.toMatchObject({ mode: 'simulation' });
+    await expect(disabled.startDemoTrial()).resolves.toMatchObject({ mode: 'simulation' });
+    await expect(disabled.analyzeFrame('session-uuid', 'image', 'candidate-uuid'))
+      .resolves.toMatchObject({ status: 'UNAVAILABLE', reason: 'disabled' });
+    expect(reserveRekognitionScan).not.toHaveBeenCalled();
+    expect(mockSendRekognition).not.toHaveBeenCalled();
+  });
+
+  it('does not accept a forged token and shares the cap between demo and exam scans', async () => {
+    const trial = await service.startDemoTrial();
+    expect(trial.token).toBeDefined();
+    mockPrismaService.examSession.findUnique.mockResolvedValueOnce(mockSession);
+    jest.mocked(reserveRekognitionScan).mockResolvedValue('limit');
+
+    await expect(service.analyzeDemoFrame('image', 'invalid-token'))
+      .resolves.toMatchObject({ mode: 'simulation', reason: 'expired' });
+    expect(reserveRekognitionScan).not.toHaveBeenCalled();
+    await expect(service.analyzeDemoFrame('image', trial.token))
+      .resolves.toMatchObject({ mode: 'simulation', reason: 'limit' });
+    await expect(service.analyzeFrame('session-uuid', 'image', 'candidate-uuid'))
+      .resolves.toMatchObject({ status: 'UNAVAILABLE', reason: 'limit' });
+    expect(mockSendRekognition).not.toHaveBeenCalled();
+  });
+
+  it('makes one pair of calls after reserving a live trial scan', async () => {
+    const trial = await service.startDemoTrial();
+    mockSendRekognition
+      .mockResolvedValueOnce({ FaceDetails: [{ Pose: {} }] })
+      .mockResolvedValueOnce({ Labels: [] });
+
+    await expect(service.analyzeDemoFrame('image', trial.token))
+      .resolves.toMatchObject({ mode: 'live', status: 'OK' });
+    expect(reserveRekognitionScan).toHaveBeenCalledWith(prisma, expect.any(String));
+    expect(mockSendRekognition).toHaveBeenCalledTimes(2);
+  });
+
+  it('fails closed when the quota database is unavailable', async () => {
+    mockPrismaService.examSession.findUnique.mockResolvedValueOnce(mockSession);
+    jest.mocked(reserveRekognitionScan).mockRejectedValueOnce(new Error('Connection lost'));
+    await expect(service.analyzeFrame('session-uuid', 'image', 'candidate-uuid'))
+      .resolves.toMatchObject({ status: 'UNAVAILABLE', reason: 'error' });
+    expect(mockSendRekognition).not.toHaveBeenCalled();
   });
 
   describe('analyzeFrame', () => {

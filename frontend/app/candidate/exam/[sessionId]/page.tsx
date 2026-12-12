@@ -78,6 +78,7 @@ export default function CandidateExamPage() {
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [isSubmitted, setIsSubmitted] = useState(false);
   const [error, setError] = useState('');
+  const [proctorStatus, setProctorStatus] = useState({ live: false, message: 'Connecting to live proctoring…' });
 
   const webcamRef = useRef<Webcam>(null);
   const socketRef = useRef<Socket | null>(null);
@@ -281,12 +282,16 @@ export default function CandidateExamPage() {
   useEffect(() => {
     if (!token || !sessionId || !session || isSubmitted || isSubmitting) return;
 
+    const controller = new AbortController();
+    let paused = false;
+    let scanning = false;
     const interval = setInterval(async () => {
-      if (!webcamRef.current) return;
+      if (paused || scanning || !webcamRef.current) return;
 
       try {
         const imageSrc = webcamRef.current.getScreenshot();
         if (!imageSrc) return;
+        scanning = true;
 
         const apiUrl =
           process.env.NEXT_PUBLIC_API_URL || 'http://localhost:3001';
@@ -300,21 +305,37 @@ export default function CandidateExamPage() {
             sessionId,
             image: imageSrc,
           }),
+          signal: controller.signal,
         });
 
         if (response.ok) {
-          const result = (await response.json()) as { status?: string };
+          const result = (await response.json()) as { status?: string; reason?: string; message?: string };
+          if (controller.signal.aborted) return;
           if (result.status === 'INACTIVE') {
             stopCameraStream();
             router.push('/candidate/exam/disqualified');
+          } else if (result.status === 'UNAVAILABLE') {
+            paused = result.reason === 'disabled' || result.reason === 'limit';
+            setProctorStatus({ live: false, message: result.message || 'Live proctoring is unavailable.' });
+          } else if (result.status === 'OK' || result.status === 'FLAGGED') {
+            setProctorStatus({ live: true, message: '' });
           }
+        } else {
+          setProctorStatus({ live: false, message: 'Live proctoring is temporarily unavailable.' });
         }
-      } catch (err) {
-        console.warn('Background proctor frame upload error:', err);
+      } catch {
+        if (!controller.signal.aborted) {
+          setProctorStatus({ live: false, message: 'Live proctoring is temporarily unavailable.' });
+        }
+      } finally {
+        scanning = false;
       }
     }, 6000);
 
-    return () => clearInterval(interval);
+    return () => {
+      controller.abort();
+      clearInterval(interval);
+    };
   }, [
     token,
     sessionId,
@@ -729,8 +750,13 @@ export default function CandidateExamPage() {
             <span className="text-xs font-semibold uppercase tracking-wider text-muted">
               Proctoring Feed
             </span>
-            <StatusIndicator label="AI Live" tone="ok" pulse />
+            <StatusIndicator
+              label={proctorStatus.live ? 'AI Live' : 'Camera Preview'}
+              tone={proctorStatus.live ? 'ok' : 'warning'}
+              pulse={proctorStatus.live}
+            />
           </div>
+          {proctorStatus.message && <p role="status" className="text-xs text-muted">{proctorStatus.message}</p>}
 
           <div className="rounded-xl overflow-hidden border border-border-strong bg-telemetry-bg relative aspect-[4/3]">
             <Webcam
@@ -745,12 +771,14 @@ export default function CandidateExamPage() {
             <div className="absolute inset-x-2.5 top-2.5 flex items-center justify-between pointer-events-none">
               <span className="text-[10px] uppercase font-mono font-bold tracking-wider bg-danger text-white px-2 py-0.5 rounded-full flex items-center gap-1">
                 <Camera className="w-3 h-3" />
-                Recording
+                Camera On
               </span>
-              <span className="text-[10px] uppercase font-mono font-semibold tracking-wider bg-telemetry-bg/85 text-telemetry-text px-2 py-0.5 rounded-full border border-white/15 flex items-center gap-1">
-                <Eye className="w-3 h-3" />
-                6s Sync
-              </span>
+              {proctorStatus.live && (
+                <span className="text-[10px] uppercase font-mono font-semibold tracking-wider bg-telemetry-bg/85 text-telemetry-text px-2 py-0.5 rounded-full border border-white/15 flex items-center gap-1">
+                  <Eye className="w-3 h-3" />
+                  6s Sync
+                </span>
+              )}
             </div>
           </div>
         </SurfaceCard>

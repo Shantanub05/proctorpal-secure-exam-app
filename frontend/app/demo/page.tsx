@@ -35,7 +35,10 @@ import {
   TactileButton,
 } from '../components/MotionPrimitives';
 
-const MAX_DEMO_SCANS = 15;
+const MAX_DEMO_SCANS = 10;
+const TRIAL_DURATION_MS = 60_000;
+const SCAN_INTERVAL_MS = 6_100;
+const API_URL = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:3001';
 const MAX_DEMO_SECONDS = 120;
 
 interface DemoProctorDetails {
@@ -47,6 +50,8 @@ interface DemoProctorDetails {
 }
 
 interface DemoProctorResult {
+  mode: 'live' | 'simulation';
+  reason?: string;
   status: 'OK' | 'FLAGGED';
   violations: string[];
   details: DemoProctorDetails;
@@ -143,7 +148,6 @@ export default function DemoPage() {
 
   const webcamRef = useRef<Webcam>(null);
 
-  const [isRegistering, setIsRegistering] = useState(false);
   const [registeredFace, setRegisteredFace] =
     useState<DemoProctorDetails | null>(null);
 
@@ -169,7 +173,10 @@ export default function DemoPage() {
   const [scanCount, setScanCount] = useState(0);
   const [journal, setJournal] = useState<JournalEntry[]>([]);
 
-  const scanCountRef = useRef(0);
+  const [trialToken, setTrialToken] = useState<string | null>(null);
+  const [trialUsed, setTrialUsed] = useState(false);
+  const [trialMessage, setTrialMessage] = useState('');
+  const trialRequestRef = useRef<AbortController | null>(null);
   const finishedRef = useRef(false);
   const consoleContainerRef = useRef<HTMLDivElement>(null);
 
@@ -325,100 +332,105 @@ export default function DemoPage() {
     }
   }, [sessionDuration, step, examFinished, addLog, handleFinishExam]);
 
-  // Active frame analysis polling loop (every 3 seconds)
   useEffect(() => {
-    if (step !== 3 || examFinished) return;
+    if (step !== 3 || examFinished || !trialToken) return;
+
+    const controller = new AbortController();
+    let scanning = false;
+    let scans = 0;
+
+    const endTrial = (message: string) => {
+      setTrialToken(null);
+      setLiveResults(null);
+      setTrialMessage(message);
+      addLog(message, 'info');
+    };
 
     const analyzeFrame = async () => {
-      if (!webcamRef.current || finishedRef.current) return;
-      const imageSrc = webcamRef.current.getScreenshot();
-      if (!imageSrc) return;
-
-      if (scanCountRef.current >= MAX_DEMO_SCANS) {
-        addLog(
-          `AI scan limit reached (${MAX_DEMO_SCANS} scans). Auto-submitting demo session...`,
-          'warn',
-        );
-        handleFinishExam();
-        return;
-      }
-
-      const nextScanNumber = scanCountRef.current + 1;
-      scanCountRef.current = nextScanNumber;
-      setScanCount(nextScanNumber);
-      const requestTime = Date.now();
-
+      if (scanning || finishedRef.current) return;
+      const image = webcamRef.current?.getScreenshot();
+      if (!image) return;
+      scanning = true;
       try {
-        const apiUrl =
-          process.env.NEXT_PUBLIC_API_URL || 'http://localhost:3001';
-        const response = await fetch(`${apiUrl}/api/proctor/demo`, {
+        const response = await fetch(`${API_URL}/api/proctor/demo`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ image: imageSrc }),
+          body: JSON.stringify({ image, trialToken }),
+          signal: controller.signal,
         });
-
-        if (!response.ok) {
-          throw new Error(`Server returned error status ${response.status}`);
-        }
-
+        if (!response.ok) throw new Error('Live scan failed');
         const result = (await response.json()) as DemoProctorResult;
-        const latency = Date.now() - requestTime;
-
-        setLiveResults(result);
-
-        const timeStr = formatTimeNow();
-        const details = result.details;
-
-        addLog(
-          `Frame Scan #${nextScanNumber}: FaceCount=${details.faceCount} | Yaw=${details.yaw.toFixed(1)}° | Latency=${latency}ms`,
-          'info',
-        );
-
-        if (result.status === 'FLAGGED') {
-          result.violations.forEach((v) => {
-            addLog(`[WARNING] Flagged violation: ${v}`, 'warn');
-            setJournal((prev) => {
-              const last = prev[prev.length - 1];
-              if (last && last.type === v && Date.now() - requestTime < 4000) {
-                return prev;
-              }
-              return [
-                ...prev,
-                {
-                  time: timeStr,
-                  type: v,
-                  details: `AI analysis flagged: ${v} — detected labels: ${details.detectedLabels.join(', ')}`,
-                },
-              ];
-            });
-          });
+        if (controller.signal.aborted) return;
+        if (result.mode !== 'live') {
+          if (result.reason !== 'interval') {
+            endTrial(result.details.warning || 'Live trial ended. Simulation resumed.');
+          }
+          return;
         }
-      } catch (err) {
-        console.error('Demo proctor frame scan failed:', err);
-        const latency = Date.now() - requestTime;
-        const mockResult: DemoProctorResult = {
-          status: 'OK',
-          violations: [],
-          details: {
-            faceCount: 1,
-            yaw: 0.8,
-            pitch: -1.2,
-            detectedLabels: ['Person', 'Computer'],
-            warning:
-              'Running in offline simulation mode. Backend not reachable.',
-          },
-        };
-        setLiveResults(mockResult);
-        addLog(
-          `Offline Frame Scan #${nextScanNumber}: Secure (Fallback) | Latency=${latency}ms`,
-          'info',
-        );
+
+        scans += 1;
+        setScanCount(scans);
+        setLiveResults(result);
+        addLog(`Live scan #${scans}: ${result.details.faceCount} face(s) detected.`, 'info');
+        for (const violation of result.violations) {
+          addLog(`Flagged violation: ${violation}`, 'warn');
+          setJournal((prev) =>
+            prev.at(-1)?.type === violation ? prev : [
+              ...prev,
+              { time: formatTimeNow(), type: violation, details: 'Flagged by a live Rekognition scan.' },
+            ],
+          );
+        }
+        if (scans >= MAX_DEMO_SCANS) endTrial('Live trial complete. Simulation resumed.');
+      } catch {
+        if (!controller.signal.aborted) endTrial('Live scanning is unavailable. Simulation resumed.');
+      } finally {
+        scanning = false;
       }
     };
 
-    const intervalId = setInterval(analyzeFrame, 3000);
-    return () => clearInterval(intervalId);
-  }, [step, examFinished, addLog, handleFinishExam]);
+    void analyzeFrame();
+    const interval = setInterval(analyzeFrame, SCAN_INTERVAL_MS);
+    const expiry = setTimeout(() => endTrial('Live trial complete. Simulation resumed.'), TRIAL_DURATION_MS);
+    return () => {
+      controller.abort();
+      clearInterval(interval);
+      clearTimeout(expiry);
+    };
+  }, [step, examFinished, trialToken, addLog]);
+
+  useEffect(() => {
+    if (step !== 3 || examFinished) trialRequestRef.current?.abort();
+    return () => trialRequestRef.current?.abort();
+  }, [step, examFinished]);
+
+  const handleStartTrial = async () => {
+    if (trialUsed) return;
+    setTrialUsed(true);
+    setTrialMessage('Starting live trial…');
+    const controller = new AbortController();
+    trialRequestRef.current = controller;
+    try {
+      const response = await fetch(`${API_URL}/api/proctor/demo/trial`, {
+        method: 'POST',
+        signal: controller.signal,
+      });
+      if (!response.ok) throw new Error('Live trial could not start');
+      const result = (await response.json()) as { token?: string; warning?: string };
+      if (controller.signal.aborted) return;
+      if (result.token) {
+        setTrialMessage('');
+        setTrialToken(result.token);
+        addLog('Live AWS Rekognition trial started.', 'info');
+      } else {
+        setTrialMessage(result.warning || 'Live scanning is unavailable.');
+      }
+    } catch {
+      if (!controller.signal.aborted) setTrialMessage('Live scanning is unavailable.');
+    } finally {
+      if (trialRequestRef.current === controller) trialRequestRef.current = null;
+    }
+  };
 
   const handleRequestCamera = async () => {
     setIsRequestingPermission(true);
@@ -433,7 +445,7 @@ export default function DemoPage() {
       console.error('Camera permission denied:', err);
       setHasPermission(false);
       setError(
-        'Webcam access was denied. Please grant camera permission to run the live AI sandbox.',
+        'Webcam access was denied. Please grant camera permission to run the demo.',
       );
       addLog('Camera access denied or hardware not found.', 'alert');
     } finally {
@@ -441,69 +453,16 @@ export default function DemoPage() {
     }
   };
 
-  const handleCaptureBaseline = async () => {
-    if (!webcamRef.current) return;
-    setIsRegistering(true);
-    setError('');
-
-    addLog('Capturing reference snapshot...', 'info');
-    const imageSrc = webcamRef.current.getScreenshot();
-    if (!imageSrc) {
-      setError('Failed to capture snapshot from webcam stream.');
-      setIsRegistering(false);
+  const handleCaptureBaseline = () => {
+    if (!webcamRef.current?.getScreenshot()) {
+      setError('Wait for the camera preview before continuing.');
       return;
     }
 
-    try {
-      const apiUrl =
-        process.env.NEXT_PUBLIC_API_URL || 'http://localhost:3001';
-      const response = await fetch(`${apiUrl}/api/proctor/demo`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ image: imageSrc }),
-      });
-
-      if (!response.ok) {
-        throw new Error(`Server returned error status ${response.status}`);
-      }
-
-      const result = (await response.json()) as DemoProctorResult;
-      setIsRegistering(false);
-
-      if (result.details.faceCount === 0) {
-        setError(
-          'No face detected in reference snapshot. Please center your face in the frame and try again.',
-        );
-        addLog('Baseline verification failed: No face detected.', 'warn');
-        return;
-      }
-
-      if (result.details.faceCount > 1) {
-        setError(
-          'Multiple faces detected. Please make sure you are alone in the camera frame.',
-        );
-        addLog(
-          'Baseline verification failed: Multiple faces detected.',
-          'warn',
-        );
-        return;
-      }
-
-      setRegisteredFace(result.details);
-      addLog('Identity verification baseline registered successfully.', 'info');
-      setStep(3);
-    } catch (err) {
-      console.warn('Backend unavailable, running offline baseline bypass:', err);
-      setIsRegistering(false);
-      setRegisteredFace({
-        faceCount: 1,
-        yaw: 0,
-        pitch: 0,
-        detectedLabels: ['Person'],
-      });
-      addLog('Offline Identity registered (fallback mode active).', 'info');
-      setStep(3);
-    }
+    setError('');
+    setRegisteredFace({ faceCount: 1, yaw: 0, pitch: 0, detectedLabels: [] });
+    addLog('Camera preview checked locally. Simulation started.', 'info');
+    setStep(3);
   };
 
   const handleAnswer = (optionLetter: string) => {
@@ -525,11 +484,12 @@ export default function DemoPage() {
   const handleTurnOffCamera = useCallback(() => {
     stopCameraStream();
     finishedRef.current = false;
-    scanCountRef.current = 0;
+    setTrialToken(null);
+    setTrialUsed(false);
+    setTrialMessage('');
     setExamFinished(false);
     setShowFocusWarning(false);
     setShowCameraStep(false);
-    setIsRegistering(false);
     setRegisteredFace(null);
     setSessionDuration(0);
     setScanCount(0);
@@ -542,7 +502,9 @@ export default function DemoPage() {
   const handleResetDemo = () => {
     stopCameraStream();
     finishedRef.current = false;
-    scanCountRef.current = 0;
+    setTrialToken(null);
+    setTrialUsed(false);
+    setTrialMessage('');
     logIdRef.current = 1;
     setStep(1);
     setShowCameraStep(false);
@@ -574,6 +536,7 @@ export default function DemoPage() {
       scansRun: scanCount,
       questionsAnswered: Object.keys(selectedAnswers).length,
       totalQuestions: MOCK_QUESTIONS.length,
+      baselineMode: 'simulation',
       registeredBaseline: registeredFace,
       violationsJournal: journal,
     };
@@ -595,7 +558,7 @@ export default function DemoPage() {
         <main className="flex-1 flex items-center justify-center px-6">
           <div className="inline-flex items-center gap-3 px-5 py-3 rounded-xl bg-surface border border-border text-sm text-muted">
             <Loader2 className="w-4 h-4 text-primary animate-spin" />
-            <span>Preparing Live AI Sandbox...</span>
+            <span>Preparing Proctoring Demo...</span>
           </div>
         </main>
       </div>
@@ -679,20 +642,19 @@ export default function DemoPage() {
                     Camera Consent Check
                   </h1>
                   <p className="text-sm text-muted leading-relaxed mb-5">
-                    This interactive sandbox demonstrates real-time
-                    computer-vision proctoring by analyzing periodic snapshots
-                    from your webcam.
+                    Try a simulated proctoring session with your camera preview
+                    and optional live webcam analysis.
                   </p>
 
                   <div className="rounded-xl bg-surface-subtle border border-border p-4 mb-5">
                     <div className="text-[11px] font-bold uppercase tracking-wider text-foreground mb-1">
-                      Privacy Guarantee
+                      Camera privacy
                     </div>
                     <p className="text-xs text-muted leading-relaxed">
-                      Captured frames are analyzed transiently in memory and are
-                      never stored, persisted to disk, or shared with third
-                      parties. Sessions are capped at {MAX_DEMO_SCANS} AI scans
-                      or {MAX_DEMO_SECONDS} seconds.
+                      Simulation keeps webcam frames in your browser. If you start
+                      a live trial, ProctorPal sends up to {MAX_DEMO_SCANS} frames
+                      to AWS Rekognition over one minute. ProctorPal does not
+                      store demo frames.
                     </p>
                   </div>
 
@@ -833,8 +795,8 @@ export default function DemoPage() {
                 Align Face Reference
               </h1>
               <p className="text-xs sm:text-sm text-muted text-center max-w-sm leading-relaxed mb-6">
-                Center your face inside the alignment guide below. A single
-                frame will be analyzed to register your baseline signature.
+                Center your face in the camera preview, then continue to the
+                simulation.
               </p>
 
               <div className="w-full aspect-[4/3] rounded-xl border border-border-strong bg-telemetry-bg overflow-hidden relative flex items-center justify-center mb-6">
@@ -868,21 +830,11 @@ export default function DemoPage() {
               <TactileButton
                 variant="primary"
                 size="lg"
-                disabled={isRegistering}
                 onClick={handleCaptureBaseline}
                 className="w-full"
               >
-                {isRegistering ? (
-                  <>
-                    <Loader2 className="w-4 h-4 animate-spin" />
-                    <span>Analyzing Facial Structure...</span>
-                  </>
-                ) : (
-                  <>
-                    <CheckCircle2 className="w-4 h-4" />
-                    <span>Capture &amp; Register Baseline</span>
-                  </>
-                )}
+                <Camera className="w-4 h-4" />
+                <span>Start Simulation</span>
               </TactileButton>
 
               <TactileButton
@@ -913,12 +865,10 @@ export default function DemoPage() {
                   </div>
 
                   <div className="flex items-center gap-2">
-                    {scanCount >= MAX_DEMO_SCANS ? (
-                      <StatusIndicator label="AI PAUSED" tone="warning" />
-                    ) : !isFlagged ? (
-                      <StatusIndicator label="SECURE" tone="ok" />
+                    {trialToken ? (
+                      <StatusIndicator label="Live Rekognition" tone={isFlagged ? 'danger' : 'ok'} />
                     ) : (
-                      <StatusIndicator label="VIOLATION" tone="danger" pulse />
+                      <StatusIndicator label="Simulation" tone="warning" />
                     )}
                     <button
                       type="button"
@@ -931,11 +881,22 @@ export default function DemoPage() {
                   </div>
                 </div>
 
-                {/* Scan Budget & Timer */}
+                {!trialUsed && !examFinished && (
+                  <div className="mb-3">
+                    <TactileButton variant="secondary" size="md" onClick={handleStartTrial}>
+                      Start 1-minute live trial
+                    </TactileButton>
+                    <p className="mt-1.5 text-xs text-muted">
+                      Sends up to {MAX_DEMO_SCANS} webcam frames to AWS Rekognition.
+                    </p>
+                  </div>
+                )}
+                {trialMessage && <p role="status" className="mb-3 text-xs text-muted">{trialMessage}</p>}
+
                 <div className="grid grid-cols-2 gap-3 mb-3 p-2.5 rounded-lg bg-surface-subtle border border-border">
                   <div>
                     <div className="flex items-center justify-between text-[11px] font-medium text-muted mb-1">
-                      <span>AI Scans</span>
+                      <span>Live Scans</span>
                       <span className="font-mono font-bold text-foreground tabular-nums">
                         {Math.min(scanCount, MAX_DEMO_SCANS)}/{MAX_DEMO_SCANS}
                       </span>
@@ -1022,7 +983,7 @@ export default function DemoPage() {
                                 : 'bg-slate-950/85 text-emerald-300 border-emerald-500/40'
                             }`}
                           >
-                            {isFlagged ? 'FLAGGED' : 'VERIFIED'}
+                            {isFlagged ? 'FLAGGED' : liveResults ? 'NO VIOLATION' : trialToken ? 'AWAITING SCAN' : 'SIMULATION'}
                           </span>
                         </div>
                       </motion.div>
@@ -1304,7 +1265,7 @@ export default function DemoPage() {
                   <div className="grid grid-cols-3 gap-3">
                     <div className="p-3.5 rounded-xl bg-surface-subtle border border-border">
                       <span className="text-[11px] text-muted block">
-                        AI Scans Run
+                        Live Scans Run
                       </span>
                       <span className="font-mono text-base font-bold text-foreground tabular-nums mt-0.5 block">
                         {scanCount}

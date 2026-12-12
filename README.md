@@ -80,11 +80,23 @@ backend's public origin, such as `http://localhost:3001` for local Yarn developm
 Screenshots are stored as binary data and served with links that expire after
 15 minutes. This mode uses database storage for new images instead of a bucket.
 
-Rekognition continues to use the `AWS_*` settings. Restart the backend after
-changing storage. Existing PostgreSQL images stay readable after switching
+Restart the backend after changing storage. Existing PostgreSQL images stay readable after switching
 providers. Keep the original object bucket configured if you switch to PostgreSQL
 and want to keep reading older object-backed images. When changing buckets,
 copy the images you want to keep with their original object keys.
+
+## Live Rekognition
+
+The public demo starts in browser-only simulation. Set `REKOGNITION_ENABLED=true`
+and configure AWS credentials on the backend to allow an opt-in, one-minute live
+demo trial and live exam checks. The AWS principal needs `rekognition:DetectFaces`
+and `rekognition:DetectLabels` in the configured region.
+
+The backend reserves two API calls per frame in PostgreSQL before sending either
+request. Demo and exam traffic share limits of 100 live frames per UTC day and
+1,000 per UTC calendar month. Each trial allows up to 10 frames, at least six
+seconds apart. Requests that fail still count against the limit. Set
+`REKOGNITION_ENABLED=false` to turn off paid scans.
 
 ## Build for a hosting provider
 
