@@ -95,7 +95,7 @@ export class ProctorService {
     try {
       const reservation = await reserveRekognitionScan(this.prisma, trialId);
       if (reservation === 'interval') {
-        return { ok: false, reason: 'interval', warning: 'Wait six seconds between live scans.' } as const;
+        return { ok: false, reason: 'interval', warning: 'Wait three seconds between live scans.' } as const;
       }
       if (reservation === 'limit') return { ok: false, reason: 'limit', warning: LIVE_LIMIT } as const;
 

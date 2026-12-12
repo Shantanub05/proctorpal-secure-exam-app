@@ -1,8 +1,8 @@
 import type { PrismaService } from '../prisma/prisma.service';
 
-export const TRIAL_SCANS = 10;
+export const TRIAL_SCANS = 15;
 export const TRIAL_SECONDS = 60;
-export const TRIAL_INTERVAL_MS = 6_000;
+export const TRIAL_INTERVAL_MS = 3_000;
 
 const CALLS_PER_SCAN = 2;
 const DAILY_SCANS = 100;

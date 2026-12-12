@@ -94,8 +94,10 @@ and `rekognition:DetectLabels` in the configured region.
 
 The backend reserves two API calls per frame in PostgreSQL before sending either
 request. Demo and exam traffic share limits of 100 live frames per UTC day and
-1,000 per UTC calendar month. Each trial allows up to 10 frames, at least six
-seconds apart. Requests that fail still count against the limit. Set
+1,000 per UTC calendar month. Each trial allows up to 15 frames, at least three
+seconds apart, and opens the report when the trial ends. Flagged demo frames
+stay in browser memory until the demo is reset or the page is closed.
+Requests that fail still count against the limit. Set
 `REKOGNITION_ENABLED=false` to turn off paid scans.
 
 ## Build for a hosting provider

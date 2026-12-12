@@ -7,6 +7,7 @@ import React, {
   useState,
   useSyncExternalStore,
 } from 'react';
+import Image from 'next/image';
 import Link from 'next/link';
 import Webcam from 'react-webcam';
 import {
@@ -36,9 +37,9 @@ import {
   TactileButton,
 } from '../components/MotionPrimitives';
 
-const MAX_DEMO_SCANS = 10;
+const MAX_DEMO_SCANS = 15;
 const TRIAL_DURATION_MS = 60_000;
-const SCAN_INTERVAL_MS = 6_200;
+const SCAN_INTERVAL_MS = 3_150;
 const CAMERA_CHECK_MS = 250;
 const TRIAL_START_TIMEOUT_MS = 15_000;
 const API_URL = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:3001';
@@ -91,6 +92,13 @@ interface JournalEntry {
   time: string;
   type: string;
   details: string;
+}
+
+interface FlaggedFrame {
+  scan: number;
+  time: string;
+  image: string;
+  violations: string[];
 }
 
 interface MockQuestion {
@@ -195,6 +203,8 @@ export default function DemoPage() {
   const [sessionDuration, setSessionDuration] = useState(0);
   const [scanCount, setScanCount] = useState(0);
   const [journal, setJournal] = useState<JournalEntry[]>([]);
+  const [flaggedFrames, setFlaggedFrames] = useState<FlaggedFrame[]>([]);
+  const [reportMessage, setReportMessage] = useState('');
 
   const [trialStatus, setTrialStatus] = useState<TrialStatus>('idle');
   const [trialMessage, setTrialMessage] = useState('');
@@ -390,7 +400,7 @@ export default function DemoPage() {
     let nextScan: ReturnType<typeof setTimeout>;
     let expiry: ReturnType<typeof setTimeout>;
 
-    const endTrial = (message: string) => {
+    const endTrial = (message: string, showReport = false) => {
       controller.abort();
       clearTimeout(nextScan);
       clearTimeout(expiry);
@@ -398,6 +408,10 @@ export default function DemoPage() {
       setLiveResults(null);
       setTrialMessage(message);
       addLog(message, 'info');
+      if (showReport) {
+        setReportMessage(message);
+        handleFinishExam();
+      }
     };
 
     const scan = async () => {
@@ -430,7 +444,8 @@ export default function DemoPage() {
           token = trial.token;
           clearTimeout(expiry);
           expiry = setTimeout(() => endTrial(
-            scans ? 'Live trial ended. Simulation resumed.' : 'The live trial ended before a scan completed. Simulation resumed.',
+            'The live trial reached its time limit.',
+            true,
           ), TRIAL_DURATION_MS);
           setTrialStatus('live');
           setTrialMessage('Sending the first live scan…');
@@ -450,6 +465,8 @@ export default function DemoPage() {
         if (result.mode !== 'live') {
           if (result.reason === 'interval') {
             nextScan = setTimeout(scan, CAMERA_CHECK_MS);
+          } else if (result.reason === 'limit' || result.reason === 'expired') {
+            endTrial(result.details.warning || 'The live trial ended.', true);
           } else {
             endTrial(`${result.details.warning || 'Live scanning is unavailable.'} Simulation resumed.`);
           }
@@ -461,18 +478,23 @@ export default function DemoPage() {
         setLiveResults(result);
         setTrialMessage(`Live scan ${scans} of ${MAX_DEMO_SCANS} completed.`);
         addLog(`Live scan #${scans}: ${result.details.faceCount} face(s) detected.`, 'info');
+        const time = formatTimeNow();
+        if (result.status === 'FLAGGED') {
+          const frame = { scan: scans, time, image, violations: result.violations };
+          setFlaggedFrames((prev) => [...prev, frame]);
+        }
         for (const violation of result.violations) {
           addLog(`Flagged violation: ${violation}`, 'warn');
           setJournal((prev) =>
             prev.at(-1)?.type === violation ? prev : [
               ...prev,
-              { time: formatTimeNow(), type: violation, details: 'Flagged by a live Rekognition scan.' },
+              { time, type: violation, details: 'Flagged by a live Rekognition scan.' },
             ],
           );
         }
 
         if (scans >= MAX_DEMO_SCANS) {
-          endTrial(`Live trial complete. ${scans} scans finished. Simulation resumed.`);
+          endTrial(`Live trial complete. ${scans} scans finished.`, true);
         } else {
           nextScan = setTimeout(scan, Math.max(0, SCAN_INTERVAL_MS - (performance.now() - startedAt)));
         }
@@ -492,7 +514,7 @@ export default function DemoPage() {
       clearTimeout(nextScan);
       clearTimeout(expiry);
     };
-  }, [step, examFinished, trialRequested, addLog]);
+  }, [step, examFinished, trialRequested, addLog, handleFinishExam]);
 
   const handleRequestCamera = async () => {
     setIsRequestingPermission(true);
@@ -562,6 +584,9 @@ export default function DemoPage() {
     setRegisteredFace(null);
     setSessionDuration(0);
     setScanCount(0);
+    setJournal([]);
+    setFlaggedFrames([]);
+    setReportMessage('');
     setLiveResults(null);
     setError('');
     setStep(1);
@@ -592,6 +617,8 @@ export default function DemoPage() {
       },
     ]);
     setJournal([]);
+    setFlaggedFrames([]);
+    setReportMessage('');
     setSessionDuration(0);
     setScanCount(0);
     setLiveResults(null);
@@ -604,6 +631,7 @@ export default function DemoPage() {
       integrityScore: calculateIntegrityScore(),
       durationSeconds: sessionDuration,
       scansRun: scanCount,
+      flaggedFrameCount: flaggedFrames.length,
       questionsAnswered: Object.keys(selectedAnswers).length,
       totalQuestions: MOCK_QUESTIONS.length,
       baselineMode: 'simulation',
@@ -723,8 +751,8 @@ export default function DemoPage() {
                     <p className="text-xs text-muted leading-relaxed">
                       Simulation keeps webcam frames in your browser. If you start
                       a live trial, ProctorPal sends up to {MAX_DEMO_SCANS} frames
-                      to AWS Rekognition over one minute. ProctorPal does not
-                      store demo frames.
+                      to AWS Rekognition. Flagged frames stay in this browser
+                      for the session report.
                     </p>
                   </div>
 
@@ -908,7 +936,7 @@ export default function DemoPage() {
                 <span>Start Live Demo</span>
               </TactileButton>
               <p className="mt-2 text-center text-xs text-muted">
-                Opens fullscreen and sends up to {MAX_DEMO_SCANS} webcam frames to AWS Rekognition over one minute.
+                Opens fullscreen and scans about every three seconds. The report opens after {MAX_DEMO_SCANS} scans.
               </p>
               <TactileButton
                 variant="secondary"
@@ -1345,6 +1373,7 @@ export default function DemoPage() {
               </div>
 
               <div className="space-y-6">
+                {reportMessage && <p role="status" className="text-sm text-muted">{reportMessage}</p>}
                 <div>
                   <h2 className="text-xs font-bold uppercase tracking-wider text-muted-subtle mb-2.5">
                     Metrics Summary
@@ -1381,6 +1410,32 @@ export default function DemoPage() {
                     </div>
                   </div>
                 </div>
+
+                {flaggedFrames.length > 0 && (
+                  <section aria-labelledby="flagged-frames-heading">
+                    <h2 id="flagged-frames-heading" className="mb-2.5 text-xs font-bold uppercase tracking-wider text-muted-subtle">
+                      Flagged Webcam Frames ({flaggedFrames.length})
+                    </h2>
+                    <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                      {flaggedFrames.map((frame) => (
+                        <figure key={frame.scan} className="overflow-hidden rounded-xl border border-border bg-surface-subtle">
+                          <Image
+                            src={frame.image}
+                            alt={`Flagged webcam frame from scan ${frame.scan}`}
+                            width={480}
+                            height={360}
+                            unoptimized
+                            className="h-auto w-full"
+                          />
+                          <figcaption className="p-3 text-xs">
+                            <p className="font-semibold text-foreground">Scan {frame.scan} · {frame.time}</p>
+                            <p className="mt-1 text-warning">{frame.violations.join(', ')}</p>
+                          </figcaption>
+                        </figure>
+                      ))}
+                    </div>
+                  </section>
+                )}
 
                 <div>
                   <div className="flex items-center justify-between mb-2.5">
