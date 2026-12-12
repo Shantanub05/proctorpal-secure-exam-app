@@ -52,6 +52,19 @@ const DEMO_GUIDE = [
   { title: 'Switch tabs', instructions: 'During the live demo, switch to another browser tab and return to see the alert.' },
 ] as const;
 
+const BROWSER_WARNINGS = {
+  'Exam Tab Hidden': {
+    title: 'Tab Switch Warning',
+    message: 'The demo tab was hidden. This event was added to the report.',
+  },
+  'Fullscreen Exited': {
+    title: 'Fullscreen Warning',
+    message: 'You left fullscreen. This event was added to the report.',
+  },
+} as const;
+
+type BrowserWarning = keyof typeof BROWSER_WARNINGS;
+
 interface DemoProctorDetails {
   faceCount: number;
   yaw: number;
@@ -187,6 +200,8 @@ export default function DemoPage() {
   const [error, setError] = useState('');
 
   const webcamRef = useRef<Webcam>(null);
+  const cameraPausedRef = useRef(false);
+  const warningDialogRef = useRef<HTMLDialogElement>(null);
 
   const [currentQuestion, setCurrentQuestion] = useState(0);
   const [selectedAnswers, setSelectedAnswers] = useState<
@@ -194,6 +209,9 @@ export default function DemoPage() {
   >({});
   const [guideIndex, setGuideIndex] = useState(0);
   const [examFinished, setExamFinished] = useState(false);
+  const [cameraPaused, setCameraPaused] = useState(false);
+  const [browserWarnings, setBrowserWarnings] = useState<BrowserWarning[]>([]);
+  const activeWarning = browserWarnings.length > 0 ? BROWSER_WARNINGS[browserWarnings[0]] : null;
 
   const [logs, setLogs] = useState<LogEntry[]>(() => [
     {
@@ -256,6 +274,25 @@ export default function DemoPage() {
     addLog('Demo ended. Preparing the report.', 'info');
     setStep(4);
   }, [addLog, stopCameraStream]);
+
+  const dismissBrowserWarning = () => setBrowserWarnings((warnings) => warnings.slice(1));
+
+  useEffect(() => {
+    const dialog = warningDialogRef.current;
+    if (step !== 3 || !dialog) return;
+
+    const updateDialog = () => {
+      if (activeWarning && !document.hidden) {
+        if (!dialog.open) dialog.showModal();
+      } else if (dialog.open) {
+        dialog.close();
+      }
+    };
+
+    updateDialog();
+    document.addEventListener('visibilitychange', updateDialog);
+    return () => document.removeEventListener('visibilitychange', updateDialog);
+  }, [activeWarning, step]);
 
   useEffect(() => {
     const onFullscreenChange = () => setIsFullscreen(Boolean(fullscreenElement()));
@@ -364,10 +401,13 @@ export default function DemoPage() {
 
     let wasFullscreen = Boolean(fullscreenElement());
     let blurTimer: ReturnType<typeof setTimeout>;
-    const recordBrowserAlert = (type: string, details: string) => {
+    const recordBrowserAlert = (type: BrowserWarning | 'Window Focus Lost', details: string) => {
       if (finishedRef.current) return;
       addLog(type, 'alert');
       setJournal((prev) => [...prev, { time: formatTimeNow(), type, details }]);
+      if (type !== 'Window Focus Lost') {
+        setBrowserWarnings((warnings) => warnings.includes(type) ? warnings : [...warnings, type]);
+      }
     };
 
     const handleFullscreenChange = () => {
@@ -444,11 +484,11 @@ export default function DemoPage() {
 
     const scan = async () => {
       if (controller.signal.aborted || finishedRef.current) return;
-      const webcam = webcamRef.current;
-      const image = webcam?.video && webcam.video.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA
-        ? webcam.getScreenshot()
-        : null;
-      if (!image) {
+      if (cameraPausedRef.current) {
+        nextScan = setTimeout(scan, CAMERA_CHECK_MS);
+        return;
+      }
+      if ((webcamRef.current?.video?.readyState ?? 0) < HTMLMediaElement.HAVE_CURRENT_DATA) {
         setTrialMessage('Waiting for the camera to produce a frame…');
         nextScan = setTimeout(scan, CAMERA_CHECK_MS);
         return;
@@ -477,6 +517,11 @@ export default function DemoPage() {
           addLog('Live AWS Rekognition trial started.', 'info');
         }
 
+        const image = cameraPausedRef.current ? null : webcamRef.current?.getScreenshot();
+        if (!image) {
+          nextScan = setTimeout(scan, CAMERA_CHECK_MS);
+          return;
+        }
         const startedAt = performance.now();
         const response = await fetch(`${API_URL}/api/proctor/demo`, {
           method: 'POST',
@@ -530,7 +575,14 @@ export default function DemoPage() {
       }
     };
 
-    expiry = setTimeout(() => endTrial('Could not start the live trial. Check the camera preview and try again.'), TRIAL_START_TIMEOUT_MS);
+    const checkTrialStart = () => {
+      if (cameraPausedRef.current) {
+        expiry = setTimeout(checkTrialStart, TRIAL_START_TIMEOUT_MS);
+        return;
+      }
+      endTrial('Could not start the live trial. Check the camera preview and try again.');
+    };
+    expiry = setTimeout(checkTrialStart, TRIAL_START_TIMEOUT_MS);
     nextScan = setTimeout(scan, 0);
     return () => {
       controller.abort();
@@ -610,6 +662,27 @@ export default function DemoPage() {
     addLog('Camera turned off by user. Returned to consent step.', 'info');
   }, [addLog, stopCameraStream]);
 
+  const toggleLiveCamera = () => {
+    const paused = !cameraPausedRef.current;
+    cameraPausedRef.current = paused;
+    setCameraPaused(paused);
+    setError('');
+
+    if (paused) {
+      stopCameraStream();
+      setLiveResults(null);
+      addLog('Camera Turned Off', 'alert');
+      setJournal((prev) => [...prev, {
+        time: formatTimeNow(),
+        type: 'Camera Turned Off',
+        details: 'The webcam was turned off during the demo. Webcam scans paused.',
+      }]);
+    } else {
+      setTrialMessage('Waiting for the camera to resume…');
+      addLog('Camera turned back on.', 'info');
+    }
+  };
+
   const handleResetDemo = () => {
     finishedRef.current = true;
     stopCameraStream();
@@ -622,6 +695,9 @@ export default function DemoPage() {
     setShowCameraStep(false);
     setDemoConsented(false);
     setGuideIndex(0);
+    cameraPausedRef.current = false;
+    setCameraPaused(false);
+    setBrowserWarnings([]);
     setError('');
     setSelectedAnswers({});
     setCurrentQuestion(0);
@@ -1000,18 +1076,20 @@ export default function DemoPage() {
                   </div>
 
                   <div className="flex items-center gap-2">
-                    {liveConnected ? (
+                    {cameraPaused ? (
+                      <StatusIndicator label="Camera off" tone="warning" />
+                    ) : liveConnected ? (
                       <StatusIndicator label="Live Rekognition" tone={isFlagged ? 'danger' : 'ok'} />
                     ) : (
                       <StatusIndicator label="Starting live demo" tone="warning" />
                     )}
                     <button
                       type="button"
-                      onClick={handleTurnOffCamera}
+                      onClick={toggleLiveCamera}
                       className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-border bg-surface-subtle hover:border-border-strong hover:text-danger text-xs font-semibold text-muted transition-colors cursor-pointer"
                     >
-                      <CameraOff className="w-3.5 h-3.5" />
-                      <span>Turn Off Camera</span>
+                      {cameraPaused ? <Camera className="w-3.5 h-3.5" /> : <CameraOff className="w-3.5 h-3.5" />}
+                      <span>{cameraPaused ? 'Turn On Camera' : 'Turn Off Camera'}</span>
                     </button>
                   </div>
                 </div>
@@ -1027,7 +1105,11 @@ export default function DemoPage() {
                     </TactileButton>
                   )}
                 </div>
-                {trialMessage && <p role="status" className="mb-3 text-xs text-muted">{trialMessage}</p>}
+                {cameraPaused ? (
+                  <p role="status" className="mb-3 text-xs text-muted">
+                    Webcam scans are paused. Turn the camera back on to resume. The demo timer keeps running.
+                  </p>
+                ) : trialMessage && <p role="status" className="mb-3 text-xs text-muted">{trialMessage}</p>}
                 {fullscreenMessage && <p role="status" className="mb-3 text-xs text-muted">{fullscreenMessage}</p>}
                 {error && <p role="alert" className="mb-3 text-xs text-danger">{error}</p>}
 
@@ -1090,69 +1172,78 @@ export default function DemoPage() {
 
                 {/* Dark Telemetry Webcam Frame */}
                 <div className="relative w-full aspect-[4/3] bg-telemetry-bg rounded-xl overflow-hidden border border-border-strong flex items-center justify-center">
-                  <Webcam
-                    audio={false}
-                    ref={webcamRef}
-                    screenshotFormat="image/jpeg"
-                    screenshotQuality={0.7}
-                  onUserMediaError={() => setError('Unable to start the camera. Check your camera permissions.')}
-                    className={`w-full h-full object-cover transition-opacity duration-300 ${
-                      faceMissingAlert ? 'opacity-40' : 'opacity-90'
-                    }`}
-                    videoConstraints={{
-                      width: 480,
-                      height: 360,
-                      facingMode: 'user',
-                    }}
-                  />
+                  {cameraPaused ? (
+                    <div className="flex flex-col items-center gap-2 px-4 text-center text-sm font-semibold text-white">
+                      <CameraOff className="h-7 w-7" aria-hidden="true" />
+                      Camera off
+                    </div>
+                  ) : (
+                    <>
+                      <Webcam
+                        audio={false}
+                        ref={webcamRef}
+                        screenshotFormat="image/jpeg"
+                        screenshotQuality={0.7}
+                        onUserMediaError={() => setError('Unable to start the camera. Check your camera permissions.')}
+                        className={`w-full h-full object-cover transition-opacity duration-300 ${
+                          faceMissingAlert ? 'opacity-40' : 'opacity-90'
+                        }`}
+                        videoConstraints={{
+                          width: 480,
+                          height: 360,
+                          facingMode: 'user',
+                        }}
+                      />
 
-                  <div
-                    aria-hidden="true"
-                    className="absolute inset-0 pointer-events-none z-10"
-                  >
-                    <div className="scan-line" />
-                  </div>
-
-                  <AnimatePresence>
-                    {!faceMissingAlert ? (
-                      <motion.div
-                        key="face-box"
-                        initial={{ opacity: 0 }}
-                        animate={{ opacity: 1 }}
-                        className="absolute inset-0 flex items-center justify-center pointer-events-none z-20"
+                      <div
+                        aria-hidden="true"
+                        className="absolute inset-0 pointer-events-none z-10"
                       >
-                        <div
-                          className={`w-40 h-44 border-2 rounded-xl flex items-start p-1.5 ${
-                            isFlagged
-                              ? 'border-red-500 bg-red-950/10'
-                              : 'border-emerald-400 bg-emerald-950/5'
-                          }`}
-                        >
-                          <span
-                            className={`text-[9px] font-mono font-semibold px-1.5 py-0.5 rounded border ${
-                              isFlagged
-                                ? 'bg-slate-950/85 text-red-300 border-red-500/40'
-                                : 'bg-slate-950/85 text-emerald-300 border-emerald-500/40'
-                            }`}
+                        <div className="scan-line" />
+                      </div>
+
+                      <AnimatePresence>
+                        {!faceMissingAlert ? (
+                          <motion.div
+                            key="face-box"
+                            initial={{ opacity: 0 }}
+                            animate={{ opacity: 1 }}
+                            className="absolute inset-0 flex items-center justify-center pointer-events-none z-20"
                           >
-                            {isFlagged ? 'FLAGGED' : liveResults ? 'NO VIOLATION' : 'AWAITING SCAN'}
-                          </span>
-                        </div>
-                      </motion.div>
-                    ) : (
-                      <motion.div
-                        key="face-missing"
-                        initial={{ opacity: 0 }}
-                        animate={{ opacity: 1 }}
-                        className="absolute inset-0 flex flex-col items-center justify-center bg-red-950/40 border-2 border-red-500 pointer-events-none p-4 z-20"
-                      >
-                        <AlertTriangle className="w-7 h-7 text-red-400 mb-1.5" />
-                        <span className="text-[10px] text-red-200 font-mono font-bold bg-slate-950/85 px-2.5 py-1 rounded border border-red-500/40 uppercase tracking-wider">
-                          Candidate Missing
-                        </span>
-                      </motion.div>
-                    )}
-                  </AnimatePresence>
+                            <div
+                              className={`w-40 h-44 border-2 rounded-xl flex items-start p-1.5 ${
+                                isFlagged
+                                  ? 'border-red-500 bg-red-950/10'
+                                  : 'border-emerald-400 bg-emerald-950/5'
+                              }`}
+                            >
+                              <span
+                                className={`text-[9px] font-mono font-semibold px-1.5 py-0.5 rounded border ${
+                                  isFlagged
+                                    ? 'bg-slate-950/85 text-red-300 border-red-500/40'
+                                    : 'bg-slate-950/85 text-emerald-300 border-emerald-500/40'
+                                }`}
+                              >
+                                {isFlagged ? 'FLAGGED' : liveResults ? 'NO VIOLATION' : 'AWAITING SCAN'}
+                              </span>
+                            </div>
+                          </motion.div>
+                        ) : (
+                          <motion.div
+                            key="face-missing"
+                            initial={{ opacity: 0 }}
+                            animate={{ opacity: 1 }}
+                            className="absolute inset-0 flex flex-col items-center justify-center bg-red-950/40 border-2 border-red-500 pointer-events-none p-4 z-20"
+                          >
+                            <AlertTriangle className="w-7 h-7 text-red-400 mb-1.5" />
+                            <span className="text-[10px] text-red-200 font-mono font-bold bg-slate-950/85 px-2.5 py-1 rounded border border-red-500/40 uppercase tracking-wider">
+                              Candidate Missing
+                            </span>
+                          </motion.div>
+                        )}
+                      </AnimatePresence>
+                    </>
+                  )}
                 </div>
               </SurfaceCard>
 
@@ -1308,6 +1399,25 @@ export default function DemoPage() {
                 </div>
               </SurfaceCard>
             </div>
+
+            <dialog
+              ref={warningDialogRef}
+              role="alertdialog"
+              aria-labelledby="demo-warning-title"
+              aria-describedby="demo-warning-details"
+              onCancel={(event) => {
+                event.preventDefault();
+                dismissBrowserWarning();
+              }}
+              className="fixed inset-0 m-auto w-[calc(100%_-_2rem)] max-w-md rounded-2xl border border-danger-border bg-surface p-6 text-foreground shadow-xl backdrop:bg-slate-900/50"
+            >
+              <AlertTriangle className="mb-4 h-6 w-6 text-danger" aria-hidden="true" />
+              <h2 id="demo-warning-title" className="text-lg font-bold">{activeWarning?.title}</h2>
+              <p id="demo-warning-details" className="mt-2 text-sm leading-relaxed text-muted">{activeWarning?.message}</p>
+              <TactileButton variant="primary" size="md" onClick={dismissBrowserWarning} className="mt-5 w-full sm:w-auto">
+                Continue Demo
+              </TactileButton>
+            </dialog>
           </div>
         )}
 
