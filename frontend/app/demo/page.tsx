@@ -19,6 +19,7 @@ import {
   CheckSquare,
   Download,
   Loader2,
+  Maximize,
   Play,
   RotateCcw,
   ShieldCheck,
@@ -37,7 +38,9 @@ import {
 
 const MAX_DEMO_SCANS = 10;
 const TRIAL_DURATION_MS = 60_000;
-const SCAN_INTERVAL_MS = 6_100;
+const SCAN_INTERVAL_MS = 6_200;
+const CAMERA_CHECK_MS = 250;
+const TRIAL_START_TIMEOUT_MS = 15_000;
 const API_URL = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:3001';
 const MAX_DEMO_SECONDS = 120;
 
@@ -55,6 +58,26 @@ interface DemoProctorResult {
   status: 'OK' | 'FLAGGED';
   violations: string[];
   details: DemoProctorDetails;
+}
+
+type TrialStatus = 'idle' | 'starting' | 'live' | 'ended';
+
+type FullscreenDocument = Document & {
+  webkitFullscreenElement?: Element;
+  webkitExitFullscreen?: () => void;
+};
+
+function fullscreenElement() {
+  return document.fullscreenElement || (document as FullscreenDocument).webkitFullscreenElement;
+}
+
+function exitDemoFullscreen() {
+  const browserDocument = document as FullscreenDocument;
+  if (browserDocument.fullscreenElement) {
+    void browserDocument.exitFullscreen().catch(() => {});
+  } else if (browserDocument.webkitFullscreenElement) {
+    browserDocument.webkitExitFullscreen?.();
+  }
 }
 
 interface LogEntry {
@@ -173,10 +196,11 @@ export default function DemoPage() {
   const [scanCount, setScanCount] = useState(0);
   const [journal, setJournal] = useState<JournalEntry[]>([]);
 
-  const [trialToken, setTrialToken] = useState<string | null>(null);
-  const [trialUsed, setTrialUsed] = useState(false);
+  const [trialStatus, setTrialStatus] = useState<TrialStatus>('idle');
   const [trialMessage, setTrialMessage] = useState('');
-  const trialRequestRef = useRef<AbortController | null>(null);
+  const [isFullscreen, setIsFullscreen] = useState(false);
+  const [fullscreenMessage, setFullscreenMessage] = useState('');
+  const trialRequested = trialStatus === 'starting' || trialStatus === 'live';
   const finishedRef = useRef(false);
   const consoleContainerRef = useRef<HTMLDivElement>(null);
 
@@ -212,17 +236,42 @@ export default function DemoPage() {
     if (finishedRef.current) return;
     finishedRef.current = true;
     stopCameraStream();
+    exitDemoFullscreen();
     setExamFinished(true);
     addLog('Mock exam sheet submitted. Summarizing journal logs...', 'info');
     setStep(4);
   }, [addLog, stopCameraStream]);
 
-  // Ensure camera hardware stream is stopped on unmount
   useEffect(() => {
+    const onFullscreenChange = () => setIsFullscreen(Boolean(fullscreenElement()));
+    document.addEventListener('fullscreenchange', onFullscreenChange);
+    document.addEventListener('webkitfullscreenchange', onFullscreenChange);
     return () => {
+      document.removeEventListener('fullscreenchange', onFullscreenChange);
+      document.removeEventListener('webkitfullscreenchange', onFullscreenChange);
       stopCameraStream();
+      exitDemoFullscreen();
     };
   }, [stopCameraStream]);
+
+  const enterFullscreen = async () => {
+    if (fullscreenElement()) return;
+    setFullscreenMessage('');
+    const root = document.documentElement as HTMLElement & {
+      webkitRequestFullscreen?: () => void;
+    };
+    try {
+      if (root.requestFullscreen && document.fullscreenEnabled) {
+        await root.requestFullscreen();
+      } else if (root.webkitRequestFullscreen) {
+        root.webkitRequestFullscreen();
+      } else {
+        setFullscreenMessage('Fullscreen is unavailable in this browser. You can continue here.');
+      }
+    } catch {
+      setFullscreenMessage('The browser blocked fullscreen. You can continue here or try again.');
+    }
+  };
 
   // Check existing camera permission state asynchronously (never auto-advances to Step 2)
   useEffect(() => {
@@ -333,37 +382,76 @@ export default function DemoPage() {
   }, [sessionDuration, step, examFinished, addLog, handleFinishExam]);
 
   useEffect(() => {
-    if (step !== 3 || examFinished || !trialToken) return;
+    if (step !== 3 || examFinished || !trialRequested) return;
 
     const controller = new AbortController();
-    let scanning = false;
+    let token: string | undefined;
     let scans = 0;
+    let nextScan: ReturnType<typeof setTimeout>;
+    let expiry: ReturnType<typeof setTimeout>;
 
     const endTrial = (message: string) => {
-      setTrialToken(null);
+      controller.abort();
+      clearTimeout(nextScan);
+      clearTimeout(expiry);
+      setTrialStatus(token ? 'ended' : 'idle');
       setLiveResults(null);
       setTrialMessage(message);
       addLog(message, 'info');
     };
 
-    const analyzeFrame = async () => {
-      if (scanning || finishedRef.current) return;
-      const image = webcamRef.current?.getScreenshot();
-      if (!image) return;
-      scanning = true;
+    const scan = async () => {
+      if (controller.signal.aborted || finishedRef.current) return;
+      const webcam = webcamRef.current;
+      const image = webcam?.video && webcam.video.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA
+        ? webcam.getScreenshot()
+        : null;
+      if (!image) {
+        setTrialMessage('Waiting for the camera to produce a frame…');
+        nextScan = setTimeout(scan, CAMERA_CHECK_MS);
+        return;
+      }
+
       try {
+        if (!token) {
+          setTrialMessage('Connecting to live Rekognition…');
+          const response = await fetch(`${API_URL}/api/proctor/demo/trial`, {
+            method: 'POST',
+            signal: controller.signal,
+          });
+          if (!response.ok) throw new Error('Trial could not start');
+          const trial = (await response.json()) as { token?: string; warning?: string };
+          if (controller.signal.aborted) return;
+          if (!trial.token) {
+            endTrial(trial.warning || 'Live scanning is unavailable. Simulation is active.');
+            return;
+          }
+
+          token = trial.token;
+          clearTimeout(expiry);
+          expiry = setTimeout(() => endTrial(
+            scans ? 'Live trial ended. Simulation resumed.' : 'The live trial ended before a scan completed. Simulation resumed.',
+          ), TRIAL_DURATION_MS);
+          setTrialStatus('live');
+          setTrialMessage('Sending the first live scan…');
+          addLog('Live AWS Rekognition trial started.', 'info');
+        }
+
+        const startedAt = performance.now();
         const response = await fetch(`${API_URL}/api/proctor/demo`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ image, trialToken }),
+          body: JSON.stringify({ image, trialToken: token }),
           signal: controller.signal,
         });
         if (!response.ok) throw new Error('Live scan failed');
         const result = (await response.json()) as DemoProctorResult;
         if (controller.signal.aborted) return;
         if (result.mode !== 'live') {
-          if (result.reason !== 'interval') {
-            endTrial(result.details.warning || 'Live trial ended. Simulation resumed.');
+          if (result.reason === 'interval') {
+            nextScan = setTimeout(scan, CAMERA_CHECK_MS);
+          } else {
+            endTrial(`${result.details.warning || 'Live scanning is unavailable.'} Simulation resumed.`);
           }
           return;
         }
@@ -371,6 +459,7 @@ export default function DemoPage() {
         scans += 1;
         setScanCount(scans);
         setLiveResults(result);
+        setTrialMessage(`Live scan ${scans} of ${MAX_DEMO_SCANS} completed.`);
         addLog(`Live scan #${scans}: ${result.details.faceCount} face(s) detected.`, 'info');
         for (const violation of result.violations) {
           addLog(`Flagged violation: ${violation}`, 'warn');
@@ -381,56 +470,29 @@ export default function DemoPage() {
             ],
           );
         }
-        if (scans >= MAX_DEMO_SCANS) endTrial('Live trial complete. Simulation resumed.');
+
+        if (scans >= MAX_DEMO_SCANS) {
+          endTrial(`Live trial complete. ${scans} scans finished. Simulation resumed.`);
+        } else {
+          nextScan = setTimeout(scan, Math.max(0, SCAN_INTERVAL_MS - (performance.now() - startedAt)));
+        }
       } catch {
-        if (!controller.signal.aborted) endTrial('Live scanning is unavailable. Simulation resumed.');
-      } finally {
-        scanning = false;
+        if (!controller.signal.aborted) {
+          endTrial(token
+            ? 'The live scan failed. Simulation resumed.'
+            : 'Could not reach live proctoring. Check your connection and try again.');
+        }
       }
     };
 
-    void analyzeFrame();
-    const interval = setInterval(analyzeFrame, SCAN_INTERVAL_MS);
-    const expiry = setTimeout(() => endTrial('Live trial complete. Simulation resumed.'), TRIAL_DURATION_MS);
+    expiry = setTimeout(() => endTrial('Could not start the live trial. Check the camera preview and try again.'), TRIAL_START_TIMEOUT_MS);
+    nextScan = setTimeout(scan, 0);
     return () => {
       controller.abort();
-      clearInterval(interval);
+      clearTimeout(nextScan);
       clearTimeout(expiry);
     };
-  }, [step, examFinished, trialToken, addLog]);
-
-  useEffect(() => {
-    if (step !== 3 || examFinished) trialRequestRef.current?.abort();
-    return () => trialRequestRef.current?.abort();
-  }, [step, examFinished]);
-
-  const handleStartTrial = async () => {
-    if (trialUsed) return;
-    setTrialUsed(true);
-    setTrialMessage('Starting live trial…');
-    const controller = new AbortController();
-    trialRequestRef.current = controller;
-    try {
-      const response = await fetch(`${API_URL}/api/proctor/demo/trial`, {
-        method: 'POST',
-        signal: controller.signal,
-      });
-      if (!response.ok) throw new Error('Live trial could not start');
-      const result = (await response.json()) as { token?: string; warning?: string };
-      if (controller.signal.aborted) return;
-      if (result.token) {
-        setTrialMessage('');
-        setTrialToken(result.token);
-        addLog('Live AWS Rekognition trial started.', 'info');
-      } else {
-        setTrialMessage(result.warning || 'Live scanning is unavailable.');
-      }
-    } catch {
-      if (!controller.signal.aborted) setTrialMessage('Live scanning is unavailable.');
-    } finally {
-      if (trialRequestRef.current === controller) trialRequestRef.current = null;
-    }
-  };
+  }, [step, examFinished, trialRequested, addLog]);
 
   const handleRequestCamera = async () => {
     setIsRequestingPermission(true);
@@ -453,7 +515,7 @@ export default function DemoPage() {
     }
   };
 
-  const handleCaptureBaseline = () => {
+  const startDemo = (live: boolean) => {
     if (!webcamRef.current?.getScreenshot()) {
       setError('Wait for the camera preview before continuing.');
       return;
@@ -461,7 +523,13 @@ export default function DemoPage() {
 
     setError('');
     setRegisteredFace({ faceCount: 1, yaw: 0, pitch: 0, detectedLabels: [] });
-    addLog('Camera preview checked locally. Simulation started.', 'info');
+    void enterFullscreen();
+    if (live) {
+      setTrialStatus('starting');
+      setTrialMessage('Waiting for the camera to produce a frame…');
+    } else {
+      addLog('Camera preview checked locally. Simulation started.', 'info');
+    }
     setStep(3);
   };
 
@@ -484,8 +552,9 @@ export default function DemoPage() {
   const handleTurnOffCamera = useCallback(() => {
     stopCameraStream();
     finishedRef.current = false;
-    setTrialToken(null);
-    setTrialUsed(false);
+    exitDemoFullscreen();
+    setFullscreenMessage('');
+    setTrialStatus('idle');
     setTrialMessage('');
     setExamFinished(false);
     setShowFocusWarning(false);
@@ -502,8 +571,9 @@ export default function DemoPage() {
   const handleResetDemo = () => {
     stopCameraStream();
     finishedRef.current = false;
-    setTrialToken(null);
-    setTrialUsed(false);
+    exitDemoFullscreen();
+    setFullscreenMessage('');
+    setTrialStatus('idle');
     setTrialMessage('');
     logIdRef.current = 1;
     setStep(1);
@@ -795,8 +865,8 @@ export default function DemoPage() {
                 Align Face Reference
               </h1>
               <p className="text-xs sm:text-sm text-muted text-center max-w-sm leading-relaxed mb-6">
-                Center your face in the camera preview, then continue to the
-                simulation.
+                Center your face in the camera preview, then choose how to
+                start the demo.
               </p>
 
               <div className="w-full aspect-[4/3] rounded-xl border border-border-strong bg-telemetry-bg overflow-hidden relative flex items-center justify-center mb-6">
@@ -805,6 +875,7 @@ export default function DemoPage() {
                   ref={webcamRef}
                   screenshotFormat="image/jpeg"
                   screenshotQuality={0.7}
+                  onUserMediaError={() => setError('Unable to start the camera. Check your camera permissions.')}
                   className="w-full h-full object-cover"
                   videoConstraints={{
                     width: 480,
@@ -830,10 +901,21 @@ export default function DemoPage() {
               <TactileButton
                 variant="primary"
                 size="lg"
-                onClick={handleCaptureBaseline}
+                onClick={() => startDemo(true)}
                 className="w-full"
               >
                 <Camera className="w-4 h-4" />
+                <span>Start Live Demo</span>
+              </TactileButton>
+              <p className="mt-2 text-center text-xs text-muted">
+                Opens fullscreen and sends up to {MAX_DEMO_SCANS} webcam frames to AWS Rekognition over one minute.
+              </p>
+              <TactileButton
+                variant="secondary"
+                size="md"
+                onClick={() => startDemo(false)}
+                className="w-full mt-3"
+              >
                 <span>Start Simulation</span>
               </TactileButton>
 
@@ -865,10 +947,10 @@ export default function DemoPage() {
                   </div>
 
                   <div className="flex items-center gap-2">
-                    {trialToken ? (
+                    {trialStatus === 'live' ? (
                       <StatusIndicator label="Live Rekognition" tone={isFlagged ? 'danger' : 'ok'} />
                     ) : (
-                      <StatusIndicator label="Simulation" tone="warning" />
+                      <StatusIndicator label={trialStatus === 'starting' ? 'Starting live demo' : 'Simulation'} tone="warning" />
                     )}
                     <button
                       type="button"
@@ -881,17 +963,25 @@ export default function DemoPage() {
                   </div>
                 </div>
 
-                {!trialUsed && !examFinished && (
-                  <div className="mb-3">
-                    <TactileButton variant="secondary" size="md" onClick={handleStartTrial}>
-                      Start 1-minute live trial
+                <div className="mb-3 flex flex-wrap gap-2">
+                  {trialStatus === 'idle' && !examFinished && (
+                    <TactileButton variant="secondary" size="md" onClick={() => startDemo(true)}>
+                      Start Live Demo
                     </TactileButton>
-                    <p className="mt-1.5 text-xs text-muted">
-                      Sends up to {MAX_DEMO_SCANS} webcam frames to AWS Rekognition.
-                    </p>
-                  </div>
+                  )}
+                  {!isFullscreen && (
+                    <TactileButton variant="secondary" size="md" onClick={enterFullscreen}>
+                      <Maximize className="w-4 h-4" />
+                      Enter Fullscreen
+                    </TactileButton>
+                  )}
+                </div>
+                {trialStatus === 'idle' && (
+                  <p className="mb-3 text-xs text-muted">The live demo sends up to {MAX_DEMO_SCANS} webcam frames to AWS Rekognition.</p>
                 )}
                 {trialMessage && <p role="status" className="mb-3 text-xs text-muted">{trialMessage}</p>}
+                {fullscreenMessage && <p role="status" className="mb-3 text-xs text-muted">{fullscreenMessage}</p>}
+                {error && <p role="alert" className="mb-3 text-xs text-danger">{error}</p>}
 
                 <div className="grid grid-cols-2 gap-3 mb-3 p-2.5 rounded-lg bg-surface-subtle border border-border">
                   <div>
@@ -904,11 +994,7 @@ export default function DemoPage() {
                     <div className="w-full h-1.5 bg-border rounded-full overflow-hidden">
                       <div
                         className={`h-full rounded-full transition-all duration-300 ${
-                          scanCount >= MAX_DEMO_SCANS
-                            ? 'bg-warning'
-                            : scanCount >= 10
-                            ? 'bg-warning'
-                            : 'bg-success'
+                          scanCount >= MAX_DEMO_SCANS ? 'bg-warning' : 'bg-success'
                         }`}
                         style={{
                           width: `${Math.min(
@@ -944,6 +1030,7 @@ export default function DemoPage() {
                     ref={webcamRef}
                     screenshotFormat="image/jpeg"
                     screenshotQuality={0.7}
+                  onUserMediaError={() => setError('Unable to start the camera. Check your camera permissions.')}
                     className={`w-full h-full object-cover transition-opacity duration-300 ${
                       faceMissingAlert ? 'opacity-40' : 'opacity-90'
                     }`}
@@ -983,7 +1070,7 @@ export default function DemoPage() {
                                 : 'bg-slate-950/85 text-emerald-300 border-emerald-500/40'
                             }`}
                           >
-                            {isFlagged ? 'FLAGGED' : liveResults ? 'NO VIOLATION' : trialToken ? 'AWAITING SCAN' : 'SIMULATION'}
+                            {isFlagged ? 'FLAGGED' : liveResults ? 'NO VIOLATION' : trialRequested ? 'AWAITING SCAN' : 'SIMULATION'}
                           </span>
                         </div>
                       </motion.div>
