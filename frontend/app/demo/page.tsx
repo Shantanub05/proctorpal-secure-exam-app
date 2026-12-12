@@ -192,7 +192,6 @@ export default function DemoPage() {
   const [selectedAnswers, setSelectedAnswers] = useState<
     Record<number, string>
   >({});
-  const [browserAlert, setBrowserAlert] = useState('');
   const [guideIndex, setGuideIndex] = useState(0);
   const [examFinished, setExamFinished] = useState(false);
 
@@ -367,7 +366,6 @@ export default function DemoPage() {
     let blurTimer: ReturnType<typeof setTimeout>;
     const recordBrowserAlert = (type: string, details: string) => {
       if (finishedRef.current) return;
-      setBrowserAlert(type);
       addLog(type, 'alert');
       setJournal((prev) => [...prev, { time: formatTimeNow(), type, details }]);
     };
@@ -465,7 +463,7 @@ export default function DemoPage() {
           });
           if (!response.ok) throw new Error('Trial could not start');
           const trial = (await response.json()) as { token?: string; warning?: string };
-          if (controller.signal.aborted) return;
+          if (controller.signal.aborted || finishedRef.current) return;
           if (!trial.token) {
             endTrial(trial.warning || 'Live scanning is unavailable. Try again later.');
             return;
@@ -488,7 +486,7 @@ export default function DemoPage() {
         });
         if (!response.ok) throw new Error('Live scan failed');
         const result = (await response.json()) as DemoProctorResult | UnavailableDemoFrame;
-        if (controller.signal.aborted) return;
+        if (controller.signal.aborted || finishedRef.current) return;
         if (result.mode !== 'live') {
           if (result.reason === 'interval') {
             nextScan = setTimeout(scan, CAMERA_CHECK_MS);
@@ -524,7 +522,7 @@ export default function DemoPage() {
           nextScan = setTimeout(scan, Math.max(0, SCAN_INTERVAL_MS - (performance.now() - startedAt)));
         }
       } catch {
-        if (!controller.signal.aborted) {
+        if (!controller.signal.aborted && !finishedRef.current) {
           endTrial(token
             ? 'The live scan failed. Try again to start a new session.'
             : 'Could not reach live proctoring. Check your connection and try again.');
@@ -599,7 +597,6 @@ export default function DemoPage() {
     setLiveConnected(false);
     setTrialMessage('');
     setExamFinished(false);
-    setBrowserAlert('');
     setGuideIndex(0);
     setShowCameraStep(false);
     setSessionDuration(0);
@@ -624,7 +621,6 @@ export default function DemoPage() {
     setStep(1);
     setShowCameraStep(false);
     setDemoConsented(false);
-    setBrowserAlert('');
     setGuideIndex(0);
     setError('');
     setSelectedAnswers({});
@@ -686,6 +682,7 @@ export default function DemoPage() {
   const guideStep = DEMO_GUIDE[guideIndex];
   const lastGuideTip = guideIndex === DEMO_GUIDE.length - 1;
   const violationsList = liveResults?.violations || [];
+  const recentAlerts = [...new Set(journal.map((entry) => entry.type).reverse())].slice(0, 4);
   const faceMissingAlert = violationsList.some((v) =>
     v.includes('Not Detected'),
   );
@@ -1019,14 +1016,17 @@ export default function DemoPage() {
                   </div>
                 </div>
 
-                {!isFullscreen && (
-                  <div className="mb-3">
-                    <TactileButton variant="secondary" size="md" onClick={enterFullscreen}>
+                <div className="mb-3 flex flex-wrap items-center gap-2">
+                  <TactileButton variant="primary" size="sm" onClick={handleFinishExam}>
+                    End Demo &amp; View Report
+                  </TactileButton>
+                  {!isFullscreen && (
+                    <TactileButton variant="secondary" size="sm" onClick={enterFullscreen}>
                       <Maximize className="w-4 h-4" />
                       Enter Fullscreen
                     </TactileButton>
-                  </div>
-                )}
+                  )}
+                </div>
                 {trialMessage && <p role="status" className="mb-3 text-xs text-muted">{trialMessage}</p>}
                 {fullscreenMessage && <p role="status" className="mb-3 text-xs text-muted">{fullscreenMessage}</p>}
                 {error && <p role="alert" className="mb-3 text-xs text-danger">{error}</p>}
@@ -1035,12 +1035,18 @@ export default function DemoPage() {
                   Test on your own. The report opens after {MAX_DEMO_SCANS} scans.
                 </p>
 
-                {browserAlert && (
-                  <p role="status" className="mb-3 flex items-center gap-2 rounded-lg border border-danger-border bg-danger-tint px-3 py-2 text-xs font-semibold text-danger">
-                    <AlertTriangle className="h-4 w-4 shrink-0" aria-hidden="true" />
-                    {browserAlert} · Added to the report
-                  </p>
-                )}
+                <div aria-live="polite">
+                  {recentAlerts.length > 0 && (
+                    <ul aria-label="Recent alerts" className="mb-3 space-y-1.5">
+                      {recentAlerts.map((alert) => (
+                        <li key={alert} className="flex items-center gap-2 rounded-lg border border-danger-border bg-danger-tint px-3 py-2 text-xs font-semibold text-danger">
+                          <AlertTriangle className="h-4 w-4 shrink-0" aria-hidden="true" />
+                          {alert} · Added to the report
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                </div>
 
                 <div className="grid grid-cols-2 gap-3 mb-3 p-2.5 rounded-lg bg-surface-subtle border border-border">
                   <div>
@@ -1285,7 +1291,7 @@ export default function DemoPage() {
                     Previous
                   </TactileButton>
 
-                  {currentQuestion < MOCK_QUESTIONS.length - 1 ? (
+                  {currentQuestion < MOCK_QUESTIONS.length - 1 && (
                     <TactileButton
                       variant="secondary"
                       size="md"
@@ -1296,15 +1302,6 @@ export default function DemoPage() {
                       }
                     >
                       <span>Next Question</span>
-                      <ArrowRight className="w-3.5 h-3.5" />
-                    </TactileButton>
-                  ) : (
-                    <TactileButton
-                      variant="primary"
-                      size="md"
-                      onClick={handleFinishExam}
-                    >
-                      <span>Finish &amp; View Report</span>
                       <ArrowRight className="w-3.5 h-3.5" />
                     </TactileButton>
                   )}
