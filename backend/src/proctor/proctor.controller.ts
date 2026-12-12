@@ -1,4 +1,4 @@
-import { Body, Controller, HttpCode, HttpStatus, Post, UseGuards } from '@nestjs/common';
+import { Body, Controller, Get, Header, HttpCode, HttpStatus, Param, Post, Query, StreamableFile, UseGuards } from '@nestjs/common';
 import { ProctorService } from './proctor.service';
 import { AnalyzeFrameDto, DisqualifySessionDto, AnalyzeDemoFrameDto } from './dto/proctor.dto';
 import { AuthGuard } from '../auth/auth.guard';
@@ -10,6 +10,14 @@ import { ReqUser, AuthenticatedUser } from '../auth/req-user.decorator';
 @Controller('proctor')
 export class ProctorController {
   constructor(private readonly proctorService: ProctorService) {}
+
+  @Get('evidence/:id')
+  @Header('Cache-Control', 'private, no-store')
+  @Header('X-Content-Type-Options', 'nosniff')
+  async getEvidence(@Param('id') id: string, @Query('token') token: unknown) {
+    const evidence = await this.proctorService.getStoredEvidence(id, token);
+    return new StreamableFile(evidence.bytes, { type: evidence.contentType });
+  }
 
   @Post('frame')
   @UseGuards(AuthGuard)

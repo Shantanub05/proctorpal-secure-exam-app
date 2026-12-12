@@ -2,12 +2,24 @@
 
 import React, { useEffect } from 'react';
 import { useAuth } from '../AuthContext';
-import { useRouter } from 'next/navigation';
-import { Shield, LogOut, Loader, User } from 'lucide-react';
+import { usePathname, useRouter } from 'next/navigation';
+import { LogOut, Loader2, User } from 'lucide-react';
+import { BrandMark } from '../components/BrandMark';
 
-export default function CandidateLayout({ children }: { children: React.ReactNode }) {
+export default function CandidateLayout({
+  children,
+}: {
+  children: React.ReactNode;
+}) {
   const { user, isLoading, logout } = useAuth();
   const router = useRouter();
+  const pathname = usePathname();
+
+  const isActiveExamRoute =
+    Boolean(pathname) &&
+    pathname.startsWith('/candidate/exam/') &&
+    !pathname.startsWith('/candidate/exam/setup') &&
+    !pathname.startsWith('/candidate/exam/disqualified');
 
   useEffect(() => {
     if (!isLoading && (!user || user.role !== 'CANDIDATE')) {
@@ -17,49 +29,59 @@ export default function CandidateLayout({ children }: { children: React.ReactNod
 
   if (isLoading || !user || user.role !== 'CANDIDATE') {
     return (
-      <div className="flex-grow flex flex-col justify-center items-center bg-background">
-        <Loader className="w-8 h-8 text-primary animate-spin" />
-        <span className="text-muted text-sm mt-3">Authorizing...</span>
+      <div className="flex-grow flex flex-col justify-center items-center min-h-screen bg-background text-foreground">
+        <Loader2 className="w-7 h-7 text-primary animate-spin" />
+        <span className="text-muted text-sm font-medium mt-3">
+          Authorizing candidate session...
+        </span>
       </div>
     );
   }
 
   return (
     <div className="flex-grow flex flex-col min-h-screen bg-background text-foreground font-sans">
-      {/* Candidate Navigation Header */}
-      <header className="w-full border-b border-card-border nav-glass sticky top-0 z-50">
-        <div className="max-w-7xl mx-auto px-6 py-4 flex items-center justify-between">
-          <div className="flex items-center gap-2">
-            <div className="w-7 h-7 rounded-lg bg-primary flex items-center justify-center shadow-md shadow-primary/20">
-              <Shield className="w-3.5 h-3.5 text-white" />
-            </div>
-            <span className="font-black text-base tracking-tight text-foreground">ProctorPal</span>
-            <span className="text-xs bg-indigo-500/10 text-primary px-2.5 py-0.5 rounded-full font-bold border border-indigo-500/20">
-              Candidate
+      <header className="w-full border-b border-border bg-surface/95 backdrop-blur-sm sticky top-0 z-50">
+        <div className="max-w-7xl mx-auto px-3 sm:px-6 h-16 flex items-center justify-between gap-2 sm:gap-4 min-w-0">
+          <div className="min-w-0 shrink-0">
+            <span className="sm:hidden inline-flex">
+              <BrandMark
+                href={isActiveExamRoute ? null : '/candidate/dashboard'}
+                size="sm"
+              />
+            </span>
+            <span className="hidden sm:inline-flex">
+              <BrandMark
+                href={isActiveExamRoute ? null : '/candidate/dashboard'}
+                size="md"
+                badge="Candidate"
+              />
             </span>
           </div>
 
-          <div className="flex items-center gap-6">
-            <div className="flex items-center gap-2 text-sm text-muted">
-              <User className="w-4 h-4 text-muted" />
-              <span className="text-foreground font-medium">{user.fullName}</span>
+          <div className="flex items-center gap-2 sm:gap-4 min-w-0">
+            <div className="inline-flex items-center gap-1.5 sm:gap-2 px-2.5 sm:px-3 py-1.5 rounded-full bg-surface-subtle border border-border text-xs sm:text-sm min-w-0">
+              <User className="w-3.5 h-3.5 text-primary shrink-0" />
+              <span className="text-foreground font-medium truncate max-w-[100px] sm:max-w-[220px]">
+                {user.fullName}
+              </span>
             </div>
 
-            <button
-              onClick={logout}
-              className="text-sm text-muted hover:text-red-500 transition-colors flex items-center gap-1.5 cursor-pointer font-medium"
-            >
-              <LogOut className="w-4 h-4" />
-              Logout
-            </button>
+            {!isActiveExamRoute && (
+              <button
+                type="button"
+                onClick={logout}
+                aria-label="Logout"
+                className="inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-lg text-sm font-medium text-muted hover:text-danger hover:bg-danger-tint transition-colors cursor-pointer shrink-0"
+              >
+                <LogOut className="w-4 h-4" />
+                <span className="hidden sm:inline">Logout</span>
+              </button>
+            )}
           </div>
         </div>
       </header>
 
-      {/* Page Content */}
-      <div className="flex-1 flex flex-col">
-        {children}
-      </div>
+      <main className="flex-1 flex flex-col">{children}</main>
     </div>
   );
 }

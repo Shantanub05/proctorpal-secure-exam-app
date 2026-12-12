@@ -3,26 +3,32 @@ import { PrismaService } from '../prisma/prisma.service';
 import { ConfigService } from '@nestjs/config';
 import { RekognitionClient, DetectFacesCommand, DetectLabelsCommand } from '@aws-sdk/client-rekognition';
 import { S3Client, PutObjectCommand, GetObjectCommand } from '@aws-sdk/client-s3';
-import { randomUUID } from 'crypto';
+import { JwtService } from '@nestjs/jwt';
+import { createHmac, randomBytes, randomUUID } from 'crypto';
 import { ProctorGateway } from './proctor.gateway';
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
+
+const EVIDENCE_LINK_TTL = 900;
+const POSTGRES_EVIDENCE_PREFIX = 'postgres:';
 
 @Injectable()
 export class ProctorService {
   private readonly rekognitionClient: RekognitionClient;
   private readonly s3Client: S3Client;
   private readonly bucketName: string;
+  private readonly evidenceStorage: 's3' | 'postgres';
+  private readonly evidenceSecret: string;
+  private readonly publicApiUrl: string;
 
   constructor(
     private readonly prisma: PrismaService,
     private readonly configService: ConfigService,
     private readonly proctorGateway: ProctorGateway,
+    private readonly jwtService: JwtService,
   ) {
     const region = this.configService.get<string>('AWS_REGION') || 'us-east-1';
     const accessKeyId = this.configService.get<string>('AWS_ACCESS_KEY_ID');
     const secretAccessKey = this.configService.get<string>('AWS_SECRET_ACCESS_KEY');
-
-    this.bucketName = this.configService.get<string>('AWS_S3_BUCKET_NAME') || 'proctorpal-flagged-images';
 
     const awsCredentials = accessKeyId && secretAccessKey ? {
       credentials: {
@@ -33,7 +39,41 @@ export class ProctorService {
     } : { region };
 
     this.rekognitionClient = new RekognitionClient(awsCredentials);
-    this.s3Client = new S3Client(awsCredentials);
+
+    const evidenceStorage = this.configService.get<string>('EVIDENCE_STORAGE') || 's3';
+    if (evidenceStorage !== 's3' && evidenceStorage !== 'postgres') {
+      throw new Error('EVIDENCE_STORAGE must be s3 or postgres');
+    }
+    this.evidenceStorage = evidenceStorage;
+    const jwtSecret = this.configService.get<string>('JWT_SECRET');
+    // Separate evidence link signatures from authentication tokens.
+    this.evidenceSecret = jwtSecret
+      ? createHmac('sha256', jwtSecret).update('proctorpal:evidence:v1').digest('hex')
+      : randomBytes(32).toString('hex');
+    this.publicApiUrl = this.configService.get<string>('API_PUBLIC_URL')
+      || `http://localhost:${this.configService.get<string>('PORT') || '3001'}`;
+
+    const storageEndpoint = this.configService.get<string>('S3_ENDPOINT') || undefined;
+    const storageAccessKeyId = this.configService.get<string>('S3_ACCESS_KEY_ID');
+    const storageSecretAccessKey = this.configService.get<string>('S3_SECRET_ACCESS_KEY');
+
+    if (
+      Boolean(storageAccessKeyId) !== Boolean(storageSecretAccessKey) ||
+      (storageEndpoint && !storageAccessKeyId)
+    ) {
+      throw new Error('Configure both S3_ACCESS_KEY_ID and S3_SECRET_ACCESS_KEY when setting storage credentials or S3_ENDPOINT');
+    }
+
+    this.bucketName = this.configService.get<string>('S3_BUCKET_NAME')
+      || this.configService.get<string>('AWS_S3_BUCKET_NAME')
+      || 'proctorpal-flagged-images';
+    this.s3Client = new S3Client({
+      endpoint: storageEndpoint,
+      region: this.configService.get<string>('S3_REGION') || (storageEndpoint ? 'auto' : region),
+      credentials: storageAccessKeyId && storageSecretAccessKey
+        ? { accessKeyId: storageAccessKeyId, secretAccessKey: storageSecretAccessKey }
+        : awsCredentials.credentials,
+    });
   }
 
   async analyzeFrame(sessionId: string, base64Image: string, candidateId: string) {
@@ -139,39 +179,32 @@ export class ProctorService {
 
     const violations = [faceViolation, objectViolation, headPoseViolation].filter(Boolean);
 
-    // If violations are found, log them and upload to S3
     if (violations.length > 0) {
       const violationReason = violations.join('; ');
-      let s3StorageKey = '';
+      const evidenceId = this.evidenceStorage === 'postgres' ? randomUUID() : undefined;
+      const storageKey = evidenceId
+        ? `${POSTGRES_EVIDENCE_PREFIX}${evidenceId}`
+        : await this.uploadEvidence(imageBuffer);
 
-      try {
-        const fileName = `${randomUUID()}.png`;
-        await this.s3Client.send(
-          new PutObjectCommand({
-            Bucket: this.bucketName,
-            Key: fileName,
-            Body: imageBuffer,
-            ContentType: 'image/png',
-          }),
-        );
-        s3StorageKey = fileName;
-      } catch (s3Error) {
-        console.warn('AWS S3 upload error:', s3Error.message);
-        s3StorageKey = 'https://via.placeholder.com/640x480.png?text=Upload+Failed';
-      }
-
-      // Save log in database
       const log = await this.prisma.violationLog.create({
         data: {
           sessionId,
           reason: violationReason,
-          imageUrl: s3StorageKey,
+          imageUrl: storageKey,
           details: rawDetails,
+          ...(evidenceId && {
+            evidence: {
+              create: {
+                id: evidenceId,
+                contentType: this.getImageContentType(imageBuffer),
+                bytes: new Uint8Array(imageBuffer),
+              },
+            },
+          }),
         },
       });
 
-      // Generate secure temporary pre-signed URL for the client/websockets
-      const signedUrl = await this.generatePresignedUrl(s3StorageKey);
+      const signedUrl = await this.generatePresignedUrl(storageKey);
 
       // Broadcast to educator dashboard
       this.proctorGateway.sendViolationLog(session.examId, {
@@ -309,18 +342,71 @@ export class ProctorService {
     };
   }
 
-  async generatePresignedUrl(s3Key: string): Promise<string> {
-    if (!s3Key) return '';
-    if (s3Key.startsWith('http://') || s3Key.startsWith('https://')) {
-      return s3Key;
+  private async uploadEvidence(image: Buffer): Promise<string> {
+    try {
+      const fileName = `${randomUUID()}.png`;
+      await this.s3Client.send(new PutObjectCommand({
+        Bucket: this.bucketName,
+        Key: fileName,
+        Body: image,
+        ContentType: 'image/png',
+      }));
+      return fileName;
+    } catch (error) {
+      console.warn('Object storage upload error:', error.message);
+      return 'https://via.placeholder.com/640x480.png?text=Upload+Failed';
+    }
+  }
+
+  private getImageContentType(image: Buffer): string {
+    if (image[0] === 0xff && image[1] === 0xd8 && image[2] === 0xff) {
+      return 'image/jpeg';
+    }
+    if (image.toString('ascii', 0, 4) === 'RIFF' && image.toString('ascii', 8, 12) === 'WEBP') {
+      return 'image/webp';
+    }
+    return 'image/png';
+  }
+
+  async getStoredEvidence(id: string, token: unknown) {
+    if (typeof token !== 'string') throw new NotFoundException('Evidence not found');
+    try {
+      await this.jwtService.verifyAsync(token, { secret: this.evidenceSecret, subject: id });
+    } catch {
+      throw new NotFoundException('Evidence not found');
+    }
+
+    const evidence = await this.prisma.violationImage.findUnique({
+      where: { id },
+      select: { bytes: true, contentType: true },
+    });
+    if (!evidence) throw new NotFoundException('Evidence not found');
+    return evidence;
+  }
+
+  async generatePresignedUrl(storageKey: string): Promise<string> {
+    if (!storageKey) return '';
+    if (storageKey.startsWith('http://') || storageKey.startsWith('https://')) {
+      return storageKey;
+    }
+    if (storageKey.startsWith(POSTGRES_EVIDENCE_PREFIX)) {
+      const id = storageKey.slice(POSTGRES_EVIDENCE_PREFIX.length);
+      const url = new URL(`/api/proctor/evidence/${encodeURIComponent(id)}`, this.publicApiUrl);
+      const token = await this.jwtService.signAsync({}, {
+        subject: id,
+        secret: this.evidenceSecret,
+        expiresIn: EVIDENCE_LINK_TTL,
+      });
+      url.searchParams.set('token', token);
+      return url.toString();
     }
 
     try {
       const command = new GetObjectCommand({
         Bucket: this.bucketName,
-        Key: s3Key,
+        Key: storageKey,
       });
-      return await getSignedUrl(this.s3Client, command, { expiresIn: 900 });
+      return await getSignedUrl(this.s3Client, command, { expiresIn: EVIDENCE_LINK_TTL });
     } catch (err) {
       console.warn('Error generating pre-signed URL:', err.message);
       return 'https://via.placeholder.com/640x480.png?text=Signed+URL+Failed';

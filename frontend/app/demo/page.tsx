@@ -1,40 +1,139 @@
 'use client';
 
-import React, { useState, useEffect, useRef } from 'react';
+import React, {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from 'react';
 import Link from 'next/link';
 import Webcam from 'react-webcam';
 import {
-  Shield,
-  Camera,
   AlertCircle,
-  CheckCircle2,
-  Loader2,
-  Play,
-  Monitor,
-  Lock,
-  Smartphone,
-  Users,
-  Terminal,
-  FileText,
-  X,
   AlertTriangle,
   ArrowRight,
-  Sun,
-  Moon,
-  RotateCcw,
+  Camera,
+  CameraOff,
+  CheckCircle2,
   CheckSquare,
-  Square
+  Download,
+  Loader2,
+  Play,
+  RotateCcw,
+  ShieldCheck,
+  Square,
+  Terminal,
 } from 'lucide-react';
-import { motion, AnimatePresence } from 'framer-motion';
-import { useTheme } from '../ThemeContext';
+import { AnimatePresence, motion } from 'framer-motion';
+import { AppHeader } from '../components/AppHeader';
+import { BrandMark } from '../components/BrandMark';
+import {
+  EDITORIAL_EASE,
+  StatusIndicator,
+  SurfaceCard,
+  TactileButton,
+} from '../components/MotionPrimitives';
+
+const MAX_DEMO_SCANS = 15;
+const MAX_DEMO_SECONDS = 120;
+
+interface DemoProctorDetails {
+  faceCount: number;
+  yaw: number;
+  pitch: number;
+  detectedLabels: string[];
+  warning?: string;
+}
+
+interface DemoProctorResult {
+  status: 'OK' | 'FLAGGED';
+  violations: string[];
+  details: DemoProctorDetails;
+}
+
+interface LogEntry {
+  id: number;
+  text: string;
+  type: 'info' | 'warn' | 'alert';
+  time: string;
+}
+
+interface JournalEntry {
+  time: string;
+  type: string;
+  details: string;
+}
+
+interface MockQuestion {
+  id: number;
+  question: string;
+  options: string[];
+  correct: string;
+}
+
+const MOCK_QUESTIONS: MockQuestion[] = [
+  {
+    id: 1,
+    question:
+      'Which of the following describes the key purpose of identity verification in proctoring?',
+    options: [
+      'A) To measure candidate typing speed and keystroke patterns.',
+      'B) To verify that the person taking the test matches the authorized registered student.',
+      "C) To evaluate the system specifications of the candidate's browser.",
+      'D) To store copy-paste actions inside a secure cloud server database.',
+    ],
+    correct: 'B',
+  },
+  {
+    id: 2,
+    question:
+      'What is the recommended fallback behavior if internet speed drops during a remote exam session?',
+    options: [
+      'A) Automatically terminate the session and flag the student as disqualified.',
+      'B) Upload continuous heavy video feeds at lower resolution to save bandwidth.',
+      'C) Process lightweight periodic snapshots instead of heavy continuous video feeds.',
+      'D) Allow the student to use external mobile devices to upload answers.',
+    ],
+    correct: 'C',
+  },
+  {
+    id: 3,
+    question:
+      "In computer vision, what does analyzing 'Yaw' and 'Pitch' angles of a candidate's face indicate?",
+    options: [
+      "A) The candidate's typing dynamics and mouse movement speed.",
+      'B) Whether the candidate is looking away from the viewport to read side sheets.',
+      'C) The volume of external background conversations in the testing room.',
+      "D) The security level of the browser's fullscreen window focus.",
+    ],
+    correct: 'B',
+  },
+];
+
+const emptySubscribe = () => () => {};
+function useIsClient(): boolean {
+  return useSyncExternalStore(
+    emptySubscribe,
+    () => true,
+    () => false,
+  );
+}
+
+function formatTimeNow(): string {
+  return new Date().toLocaleTimeString([], {
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+  });
+}
 
 export default function DemoPage() {
-  const { theme, toggleTheme } = useTheme();
+  const isClient = useIsClient();
 
-  // Step indicator: 1 (Consent), 2 (Baseline Capture), 3 (Active Exam Sandbox), 4 (Summary Report)
+  // Step: 1 (Consent), 2 (Baseline Capture), 3 (Active Exam Sandbox), 4 (Summary Report)
   const [step, setStep] = useState<1 | 2 | 3 | 4>(1);
-  const [mounted, setMounted] = useState(false);
-  const logIdRef = useRef(0);
+  const logIdRef = useRef(1);
 
   const [hasPermission, setHasPermission] = useState<boolean | null>(null);
   const [isRequestingPermission, setIsRequestingPermission] = useState(false);
@@ -42,259 +141,300 @@ export default function DemoPage() {
   const [showCameraStep, setShowCameraStep] = useState(false);
   const [error, setError] = useState('');
 
-  // Webcam ref
   const webcamRef = useRef<Webcam>(null);
 
-  // Identity Registration State
   const [isRegistering, setIsRegistering] = useState(false);
-  const [registeredFace, setRegisteredFace] = useState<any>(null);
+  const [registeredFace, setRegisteredFace] =
+    useState<DemoProctorDetails | null>(null);
 
-  // Exam state
   const [currentQuestion, setCurrentQuestion] = useState(0);
-  const [selectedAnswers, setSelectedAnswers] = useState<Record<number, string>>({});
+  const [selectedAnswers, setSelectedAnswers] = useState<
+    Record<number, string>
+  >({});
   const [showFocusWarning, setShowFocusWarning] = useState(false);
   const [examFinished, setExamFinished] = useState(false);
 
-  // Live proctoring logs and metrics
-  const [logs, setLogs] = useState<Array<{ text: string; type: 'info' | 'warn' | 'alert'; time: string; id: number }>>([]);
-  const [liveResults, setLiveResults] = useState<any>(null);
-  const [apiJsonTrace, setApiJsonTrace] = useState<any>(null);
-  const [sessionDuration, setSessionDuration] = useState(0);
-  const [scanCount, setScanCount] = useState(0);
-
-  // Chronological Violation Journal
-  const [journal, setJournal] = useState<Array<{ time: string; type: string; details: string }>>([]);
-
-  const consoleEndRef = useRef<HTMLDivElement>(null);
-
-  // Questions for the mock exam
-  const mockQuestions = [
+  const [logs, setLogs] = useState<LogEntry[]>(() => [
     {
       id: 1,
-      question: "Which of the following describes the key purpose of identity verification in proctoring?",
-      options: [
-        "A) To measure candidate typing speed and keystroke patterns.",
-        "B) To verify that the person taking the test matches the authorized registered student.",
-        "C) To evaluate the system specifications of the candidate's browser.",
-        "D) To store copy-paste actions inside a secure cloud server database."
-      ],
-      correct: "B"
+      text: 'System initialized. Ready for camera consent check.',
+      type: 'info',
+      time: '--:--:--',
     },
-    {
-      id: 2,
-      question: "What is the recommended fallback behavior if internet speed drops during a remote exam session?",
-      options: [
-        "A) Automatically terminate the session and flag the student as disqualified.",
-        "B) Upload continuous heavy video feeds at lower resolution to save bandwidth.",
-        "C) Process lightweight periodic snapshots instead of heavy continuous video feeds.",
-        "D) Allow the student to use external mobile devices to upload answers."
-      ],
-      correct: "C"
+  ]);
+  const [liveResults, setLiveResults] = useState<DemoProctorResult | null>(
+    null,
+  );
+  const [sessionDuration, setSessionDuration] = useState(0);
+  const [scanCount, setScanCount] = useState(0);
+  const [journal, setJournal] = useState<JournalEntry[]>([]);
+
+  const scanCountRef = useRef(0);
+  const finishedRef = useRef(false);
+  const consoleContainerRef = useRef<HTMLDivElement>(null);
+
+  const addLog = useCallback(
+    (text: string, type: 'info' | 'warn' | 'alert' = 'info') => {
+      logIdRef.current += 1;
+      const entry: LogEntry = {
+        id: logIdRef.current,
+        text,
+        type,
+        time: formatTimeNow(),
+      };
+      setLogs((prev) => [...prev, entry]);
     },
-    {
-      id: 3,
-      question: "In computer vision, what does analyzing 'Yaw' and 'Pitch' angles of a candidate's face indicate?",
-      options: [
-        "A) The candidate's typing dynamics and mouse movement speed.",
-        "B) Whether the candidate is looking away from the viewport to read side sheets.",
-        "C) The volume of external background conversations in the testing room.",
-        "D) The security level of the browser's fullscreen window focus."
-      ],
-      correct: "B"
+    [],
+  );
+
+  const stopCameraStream = useCallback(() => {
+    const webcam = webcamRef.current;
+    if (!webcam) return;
+    const stream = webcam.stream;
+    if (stream) {
+      stream.getTracks().forEach((track) => track.stop());
     }
-  ];
-
-  // Prevent SSR hydration mismatch + check existing camera permission state
-  useEffect(() => {
-    setMounted(true);
-    addLog('System initialized. Ready for camera consent check.', 'info');
-
-    // Check if browser already has a remembered camera decision.
-    // 'granted'  → skip the consent button; camera is already allowed.
-    // 'denied'   → show a clear message to reset in site settings.
-    // 'prompt'   → leave as-is so button click triggers real browser dialog.
-    if (navigator.permissions) {
-      navigator.permissions.query({ name: 'camera' as PermissionName }).then((result) => {
-        if (result.state === 'granted') {
-          setHasPermission(true);
-          addLog('Camera already permitted by browser. Proceeding to setup.', 'info');
-          setStep(2);
-        } else if (result.state === 'denied') {
-          setHasPermission(false);
-          setError('Camera access is blocked in your browser. Click the lock icon in the address bar → reset permissions, then reload.');
-          addLog('Camera access is blocked. User must reset browser permissions.', 'alert');
-        }
-        result.onchange = () => {
-          if (result.state === 'granted') { setHasPermission(true); setError(''); }
-          else if (result.state === 'denied') {
-            setHasPermission(false);
-            setError('Camera access is blocked in your browser. Reset permissions and reload.');
-          }
-        };
-      }).catch(() => { /* permissions API unavailable — fall back to button */ });
+    const video = webcam.video;
+    if (video && video.srcObject instanceof MediaStream) {
+      video.srcObject.getTracks().forEach((track) => track.stop());
+      video.srcObject = null;
     }
   }, []);
 
-  // Timer for session duration in Step 3
+  const handleFinishExam = useCallback(() => {
+    if (finishedRef.current) return;
+    finishedRef.current = true;
+    stopCameraStream();
+    setExamFinished(true);
+    addLog('Mock exam sheet submitted. Summarizing journal logs...', 'info');
+    setStep(4);
+  }, [addLog, stopCameraStream]);
+
+  // Ensure camera hardware stream is stopped on unmount
   useEffect(() => {
-    let timerId: any;
-    if (step === 3 && !examFinished) {
-      timerId = setInterval(() => {
-        setSessionDuration(prev => prev + 1);
-      }, 1000);
-    }
+    return () => {
+      stopCameraStream();
+    };
+  }, [stopCameraStream]);
+
+  // Check existing camera permission state asynchronously (never auto-advances to Step 2)
+  useEffect(() => {
+    if (typeof navigator === 'undefined' || !navigator.permissions) return;
+
+    let active = true;
+    let permissionStatus: PermissionStatus | null = null;
+
+    navigator.permissions
+      .query({ name: 'camera' as PermissionName })
+      .then((result) => {
+        if (!active) return;
+        permissionStatus = result;
+        if (result.state === 'granted') {
+          setHasPermission(true);
+          addLog(
+            'Browser camera permission already granted. Camera remains off until Start Camera is clicked.',
+            'info',
+          );
+        } else if (result.state === 'denied') {
+          setHasPermission(false);
+          setError(
+            'Camera access is blocked in your browser. Click the lock icon in the address bar to reset permissions, then reload.',
+          );
+          addLog(
+            'Camera access is blocked. User must reset browser permissions.',
+            'alert',
+          );
+        }
+
+        result.onchange = () => {
+          if (!active) return;
+          if (result.state === 'granted') {
+            setHasPermission(true);
+            setError('');
+          } else if (result.state === 'denied') {
+            setHasPermission(false);
+            setError(
+              'Camera access is blocked in your browser. Reset permissions and reload.',
+            );
+          }
+        };
+      })
+      .catch(() => {
+        // Permissions API unavailable — fall back to explicit button
+      });
+
+    return () => {
+      active = false;
+      if (permissionStatus) {
+        permissionStatus.onchange = null;
+      }
+    };
+  }, [addLog]);
+
+  // Session duration timer in Step 3
+  useEffect(() => {
+    if (step !== 3 || examFinished) return;
+    const timerId = setInterval(() => {
+      setSessionDuration((prev) => prev + 1);
+    }, 1000);
     return () => clearInterval(timerId);
   }, [step, examFinished]);
 
-  // Log auto-scroll helper
+  // Scroll diagnostics console container internally
   useEffect(() => {
-    if (consoleEndRef.current) {
-      consoleEndRef.current.scrollIntoView({ behavior: 'smooth', block: 'end', inline: 'nearest' });
+    if (consoleContainerRef.current) {
+      consoleContainerRef.current.scrollTop =
+        consoleContainerRef.current.scrollHeight;
     }
   }, [logs]);
 
-  // Window Focus (Blur) Monitor for Step 3
+  // Window Focus (Blur) monitor in Step 3
   useEffect(() => {
     if (step !== 3 || examFinished) return;
 
     const handleBlur = () => {
       setShowFocusWarning(true);
-      const timeStr = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
-
-      addLog('Focus Violation: Exit from exam viewport detected!', 'alert');
-      setJournal(prev => [...prev, {
-        time: timeStr,
-        type: 'Window Focus Lost',
-        details: 'Candidate switched tabs or clicked outside the exam sheet.'
-      }]);
+      const timeStr = formatTimeNow();
+      addLog('Focus Violation: Exit from exam viewport detected.', 'alert');
+      setJournal((prev) => [
+        ...prev,
+        {
+          time: timeStr,
+          type: 'Window Focus Lost',
+          details: 'Candidate switched tabs or clicked outside the exam sheet.',
+        },
+      ]);
     };
 
     window.addEventListener('blur', handleBlur);
     return () => window.removeEventListener('blur', handleBlur);
-  }, [step, examFinished]);
+  }, [step, examFinished, addLog]);
 
-  // ─── DEMO COST CONTROLS ────────────────────────────────────────────────────
-  // Hard-cap how many real AI API calls the demo can make to control spend.
-  const MAX_DEMO_SCANS   = 15;    // ~45s of real AI analysis at 3s intervals
-  const MAX_DEMO_SECONDS = 120;   // 2-minute hard session timeout → auto-submit
-  // ────────────────────────────────────────────────────────────────────────────
-
-  // 5-minute hard timeout: auto-submit the exam
+  // 2-minute hard timeout: auto-submit the exam
   useEffect(() => {
     if (step !== 3 || examFinished) return;
     if (sessionDuration >= MAX_DEMO_SECONDS) {
-      addLog('Demo session time limit reached (2 min). Auto-submitting...', 'warn');
-      handleFinishExam();
+      const timeoutId = setTimeout(() => {
+        addLog(
+          'Demo session time limit reached (2 min). Auto-submitting...',
+          'warn',
+        );
+        handleFinishExam();
+      }, 0);
+      return () => clearTimeout(timeoutId);
     }
-  }, [sessionDuration, step, examFinished]);
+  }, [sessionDuration, step, examFinished, addLog, handleFinishExam]);
 
-  // Active Frame analysis polling loop (Every 3 seconds)
+  // Active frame analysis polling loop (every 3 seconds)
   useEffect(() => {
-    let intervalId: any;
+    if (step !== 3 || examFinished) return;
 
-    if (step === 3 && !examFinished) {
-      const analyzeFrame = async () => {
-        if (!webcamRef.current) return;
-        const imageSrc = webcamRef.current.getScreenshot();
-        if (!imageSrc) return;
+    const analyzeFrame = async () => {
+      if (!webcamRef.current || finishedRef.current) return;
+      const imageSrc = webcamRef.current.getScreenshot();
+      if (!imageSrc) return;
 
-        // ── Scan cap: auto-submit when MAX_DEMO_SCANS is reached ──
-        if (scanCount >= MAX_DEMO_SCANS) {
-          clearInterval(intervalId);
-          addLog(`AI scan limit reached (${MAX_DEMO_SCANS} scans). Auto-submitting demo session...`, 'warn');
-          handleFinishExam();
-          return;
+      if (scanCountRef.current >= MAX_DEMO_SCANS) {
+        addLog(
+          `AI scan limit reached (${MAX_DEMO_SCANS} scans). Auto-submitting demo session...`,
+          'warn',
+        );
+        handleFinishExam();
+        return;
+      }
+
+      const nextScanNumber = scanCountRef.current + 1;
+      scanCountRef.current = nextScanNumber;
+      setScanCount(nextScanNumber);
+      const requestTime = Date.now();
+
+      try {
+        const apiUrl =
+          process.env.NEXT_PUBLIC_API_URL || 'http://localhost:3001';
+        const response = await fetch(`${apiUrl}/api/proctor/demo`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ image: imageSrc }),
+        });
+
+        if (!response.ok) {
+          throw new Error(`Server returned error status ${response.status}`);
         }
 
-        setScanCount(prev => prev + 1);
-        const requestTime = Date.now();
+        const result = (await response.json()) as DemoProctorResult;
+        const latency = Date.now() - requestTime;
 
-        try {
-          const apiUrl = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:3001';
-          const response = await fetch(`${apiUrl}/api/proctor/demo`, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ image: imageSrc }),
-          });
+        setLiveResults(result);
 
-          if (!response.ok) {
-            throw new Error(`Server returned error status ${response.status}`);
-          }
+        const timeStr = formatTimeNow();
+        const details = result.details;
 
-          const result = await response.json();
-          const latency = Date.now() - requestTime;
+        addLog(
+          `Frame Scan #${nextScanNumber}: FaceCount=${details.faceCount} | Yaw=${details.yaw.toFixed(1)}° | Latency=${latency}ms`,
+          'info',
+        );
 
-          setLiveResults(result);
-          setApiJsonTrace(result);
-
-          const timeStr = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
-          const details = result.details;
-
-          addLog(`Frame Scan #${scanCount + 1}: FaceCount=${details.faceCount} | Yaw=${details.yaw.toFixed(1)}° | Latency=${latency}ms`, 'info');
-
-          if (result.status === 'FLAGGED') {
-            result.violations.forEach((v: string) => {
-              addLog(`[WARNING] Flagged violation: ${v}`, 'warn');
-              setJournal(prev => {
-                const last = prev[prev.length - 1];
-                if (last && last.type === v && (Date.now() - requestTime) < 4000) {
-                  return prev;
-                }
-                return [...prev, {
+        if (result.status === 'FLAGGED') {
+          result.violations.forEach((v) => {
+            addLog(`[WARNING] Flagged violation: ${v}`, 'warn');
+            setJournal((prev) => {
+              const last = prev[prev.length - 1];
+              if (last && last.type === v && Date.now() - requestTime < 4000) {
+                return prev;
+              }
+              return [
+                ...prev,
+                {
                   time: timeStr,
                   type: v,
-                  details: `AI analysis flagged: ${v} — detected labels: ${details.detectedLabels.join(', ')}`
-                }];
-              });
+                  details: `AI analysis flagged: ${v} — detected labels: ${details.detectedLabels.join(', ')}`,
+                },
+              ];
             });
-          }
-        } catch (err) {
-          console.error('Demo proctor frame scan failed:', err);
-          const latency = Date.now() - requestTime;
-          const mockResult = {
-            status: 'OK',
-            violations: [],
-            details: {
-              faceCount: 1,
-              yaw: 0.8,
-              pitch: -1.2,
-              detectedLabels: ['Person', 'Computer'],
-              warning: 'Running in offline simulation mode. Backend not reachable.'
-            }
-          };
-          setLiveResults(mockResult);
-          setApiJsonTrace(mockResult);
-          addLog(`Offline Frame Scan #${scanCount + 1}: Secure (Fallback) | Latency=${latency}ms`, 'info');
+          });
         }
-      };
+      } catch (err) {
+        console.error('Demo proctor frame scan failed:', err);
+        const latency = Date.now() - requestTime;
+        const mockResult: DemoProctorResult = {
+          status: 'OK',
+          violations: [],
+          details: {
+            faceCount: 1,
+            yaw: 0.8,
+            pitch: -1.2,
+            detectedLabels: ['Person', 'Computer'],
+            warning:
+              'Running in offline simulation mode. Backend not reachable.',
+          },
+        };
+        setLiveResults(mockResult);
+        addLog(
+          `Offline Frame Scan #${nextScanNumber}: Secure (Fallback) | Latency=${latency}ms`,
+          'info',
+        );
+      }
+    };
 
-      // Poll every 3 seconds
-      intervalId = setInterval(analyzeFrame, 3000);
-    }
-
+    const intervalId = setInterval(analyzeFrame, 3000);
     return () => clearInterval(intervalId);
-  }, [step, examFinished, scanCount]);
-
-  const addLog = (text: string, type: 'info' | 'warn' | 'alert' = 'info') => {
-    const timeStr = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
-    logIdRef.current += 1;
-    setLogs(prev => [...prev, { text, type, time: timeStr, id: logIdRef.current }]);
-  };
+  }, [step, examFinished, addLog, handleFinishExam]);
 
   const handleRequestCamera = async () => {
     setIsRequestingPermission(true);
     setError('');
     try {
       const stream = await navigator.mediaDevices.getUserMedia({ video: true });
-      // Clean up track immediately after checking
-      stream.getTracks().forEach(track => track.stop());
+      stream.getTracks().forEach((track) => track.stop());
       setHasPermission(true);
       addLog('Camera access granted by user.', 'info');
       setStep(2);
-    } catch (err: any) {
+    } catch (err) {
       console.error('Camera permission denied:', err);
       setHasPermission(false);
-      setError('Webcam access was denied. You must grant camera permission to run the live AI sandbox.');
+      setError(
+        'Webcam access was denied. Please grant camera permission to run the live AI sandbox.',
+      );
       addLog('Camera access denied or hardware not found.', 'alert');
     } finally {
       setIsRequestingPermission(false);
@@ -315,7 +455,8 @@ export default function DemoPage() {
     }
 
     try {
-      const apiUrl = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:3001';
+      const apiUrl =
+        process.env.NEXT_PUBLIC_API_URL || 'http://localhost:3001';
       const response = await fetch(`${apiUrl}/api/proctor/demo`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -326,412 +467,695 @@ export default function DemoPage() {
         throw new Error(`Server returned error status ${response.status}`);
       }
 
-      const result = await response.json();
+      const result = (await response.json()) as DemoProctorResult;
       setIsRegistering(false);
 
       if (result.details.faceCount === 0) {
-        setError('No face detected in reference snapshot. Please center your face in the oval and try again.');
+        setError(
+          'No face detected in reference snapshot. Please center your face in the frame and try again.',
+        );
         addLog('Baseline verification failed: No face detected.', 'warn');
         return;
       }
 
       if (result.details.faceCount > 1) {
-        setError('Multiple faces detected. Please make sure you are alone in the camera frame.');
-        addLog('Baseline verification failed: Multiple faces detected.', 'warn');
+        setError(
+          'Multiple faces detected. Please make sure you are alone in the camera frame.',
+        );
+        addLog(
+          'Baseline verification failed: Multiple faces detected.',
+          'warn',
+        );
         return;
       }
 
-      // Exact 1 face detected
       setRegisteredFace(result.details);
       addLog('Identity verification baseline registered successfully.', 'info');
       setStep(3);
     } catch (err) {
       console.warn('Backend unavailable, running offline baseline bypass:', err);
       setIsRegistering(false);
-      // Offline fallback success
-      setRegisteredFace({ faceCount: 1, yaw: 0, pitch: 0 });
-      addLog('Offline Identity registered (bypass mode active).', 'info');
+      setRegisteredFace({
+        faceCount: 1,
+        yaw: 0,
+        pitch: 0,
+        detectedLabels: ['Person'],
+      });
+      addLog('Offline Identity registered (fallback mode active).', 'info');
       setStep(3);
     }
   };
 
-  const handleAnswer = (option: string) => {
-    setSelectedAnswers(prev => ({
+  const handleAnswer = (optionLetter: string) => {
+    setSelectedAnswers((prev) => ({
       ...prev,
-      [currentQuestion]: option
+      [currentQuestion]: optionLetter,
     }));
-    addLog(`Mock Question ${currentQuestion + 1} answered: ${option}`, 'info');
-  };
-
-  const handleFinishExam = () => {
-    setExamFinished(true);
-    addLog('Mock exam sheet submitted. Summarizing journal logs...', 'info');
-    setStep(4);
+    addLog(
+      `Mock Question ${currentQuestion + 1} answered: ${optionLetter}`,
+      'info',
+    );
   };
 
   const calculateIntegrityScore = () => {
     const penaltyPerViolation = 15;
-    const score = 100 - (journal.length * penaltyPerViolation);
-    return Math.max(0, score);
+    return Math.max(0, 100 - journal.length * penaltyPerViolation);
   };
 
-  // Rendering loading layout if server/client hydration is incomplete
-  if (!mounted) {
+  const handleTurnOffCamera = useCallback(() => {
+    stopCameraStream();
+    finishedRef.current = false;
+    scanCountRef.current = 0;
+    setExamFinished(false);
+    setShowFocusWarning(false);
+    setShowCameraStep(false);
+    setIsRegistering(false);
+    setRegisteredFace(null);
+    setSessionDuration(0);
+    setScanCount(0);
+    setLiveResults(null);
+    setError('');
+    setStep(1);
+    addLog('Camera turned off by user. Returned to consent step.', 'info');
+  }, [addLog, stopCameraStream]);
+
+  const handleResetDemo = () => {
+    stopCameraStream();
+    finishedRef.current = false;
+    scanCountRef.current = 0;
+    logIdRef.current = 1;
+    setStep(1);
+    setShowCameraStep(false);
+    setDemoConsented(false);
+    setError('');
+    setRegisteredFace(null);
+    setSelectedAnswers({});
+    setCurrentQuestion(0);
+    setLogs([
+      {
+        id: 1,
+        text: 'System initialized. Ready for camera consent check.',
+        type: 'info',
+        time: formatTimeNow(),
+      },
+    ]);
+    setJournal([]);
+    setSessionDuration(0);
+    setScanCount(0);
+    setLiveResults(null);
+    setExamFinished(false);
+  };
+
+  const handleExportReport = () => {
+    const payload = {
+      exportedAt: new Date().toISOString(),
+      integrityScore: calculateIntegrityScore(),
+      durationSeconds: sessionDuration,
+      scansRun: scanCount,
+      questionsAnswered: Object.keys(selectedAnswers).length,
+      totalQuestions: MOCK_QUESTIONS.length,
+      registeredBaseline: registeredFace,
+      violationsJournal: journal,
+    };
+    const blob = new Blob([JSON.stringify(payload, null, 2)], {
+      type: 'application/json',
+    });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = 'proctorpal-demo-report.json';
+    link.click();
+    URL.revokeObjectURL(url);
+  };
+
+  if (!isClient) {
     return (
-      <div className="flex-grow flex justify-center items-center bg-slate-950">
-        <Loader2 className="w-8 h-8 text-indigo-500 animate-spin" />
-        <span className="text-neutral-400 text-sm ml-3">Loading Sandbox...</span>
+      <div className="min-h-screen flex flex-col bg-background text-foreground">
+        <AppHeader currentPath="/demo" />
+        <main className="flex-1 flex items-center justify-center px-6">
+          <div className="inline-flex items-center gap-3 px-5 py-3 rounded-xl bg-surface border border-border text-sm text-muted">
+            <Loader2 className="w-4 h-4 text-primary animate-spin" />
+            <span>Preparing Live AI Sandbox...</span>
+          </div>
+        </main>
       </div>
     );
   }
 
-  // Bounding box color and state overlays in live exam sandbox
   const isFlagged = liveResults?.status === 'FLAGGED';
   const violationsList = liveResults?.violations || [];
+  const faceMissingAlert = violationsList.some((v) =>
+    v.includes('Not Detected'),
+  );
+  const timeRemaining = Math.max(0, MAX_DEMO_SECONDS - sessionDuration);
+  const integrityScore = calculateIntegrityScore();
 
-  const faceMissingAlert = violationsList.some((v: string) => v.includes('Not Detected'));
-  const phoneAlert = violationsList.some((v: string) => v.includes('Phone') || v.includes('Telephone'));
-  const lookingAwayAlert = violationsList.some((v: string) => v.includes('Looking Away') || v.includes('gaze'));
-  const multiFaceAlert = violationsList.some((v: string) => v.includes('Multiple'));
+  const stepLabels = [
+    { num: 1, label: 'Consent' },
+    { num: 2, label: 'Baseline' },
+    { num: 3, label: 'Live Sandbox' },
+    { num: 4, label: 'Report' },
+  ] as const;
 
   return (
-    <div className="flex-grow flex flex-col relative overflow-hidden bg-background text-foreground grid-bg-mesh min-h-screen">
-      {/* Auroras */}
-      <div className="absolute top-[-100px] left-[-100px] w-[500px] h-[500px] rounded-full bg-indigo-500/10 dark:bg-indigo-500/5 blur-[120px] pointer-events-none aurora-blob-1" />
-      <div className="absolute bottom-[100px] right-[-100px] w-[600px] h-[600px] rounded-full bg-violet-600/10 dark:bg-violet-600/5 blur-[150px] pointer-events-none aurora-blob-2" />
+    <div className="min-h-screen flex flex-col bg-background text-foreground">
+      <AppHeader currentPath="/demo" />
 
-      {/* Header */}
-      <header className="w-full max-w-7xl mx-auto px-6 py-6 flex items-center justify-between z-10">
-        <Link href="/" className="flex items-center gap-2">
-          <Shield className="w-7 h-7 text-indigo-500" />
-          <span className="font-bold text-xl tracking-tight bg-gradient-to-r from-foreground to-neutral-400 bg-clip-text text-transparent">ProctorPal</span>
-        </Link>
-        <div className="flex items-center gap-4">
-          <span className="text-xs bg-indigo-500/10 text-indigo-400 border border-indigo-500/20 px-2.5 py-0.5 rounded-full font-bold">
-            Live AI Sandbox
-          </span>
-          <button
-            onClick={toggleTheme}
-            className="p-2 rounded-xl bg-card border border-card-border hover:bg-neutral-100 dark:hover:bg-neutral-800 transition-all text-foreground cursor-pointer"
-            aria-label="Toggle theme"
+      {/* Sub-header Stepper Bar */}
+      <div className="border-b border-border bg-surface">
+        <div className="max-w-7xl mx-auto px-4 sm:px-6 py-3 flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-2.5">
+            <StatusIndicator label="Interactive AI Sandbox" tone="live" pulse />
+            <span className="hidden sm:inline text-xs text-muted">
+              Transient frame analysis · No imagery persisted
+            </span>
+          </div>
+
+          <div
+            aria-label="Demo steps"
+            className="flex items-center gap-1.5 sm:gap-2"
           >
-            {theme === 'light' ? <Moon className="w-4 h-4" /> : <Sun className="w-4 h-4 text-amber-400" />}
-          </button>
+            {stepLabels.map((item) => {
+              const isCurrent = step === item.num;
+              const isDone = step > item.num;
+              return (
+                <div
+                  key={item.num}
+                  className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-medium border ${
+                    isCurrent
+                      ? 'bg-primary-tint border-primary/30 text-primary font-semibold'
+                      : isDone
+                      ? 'bg-success-tint border-success-border text-success'
+                      : 'bg-surface-subtle border-border text-muted-subtle'
+                  }`}
+                >
+                  <span className="font-mono text-[11px]">0{item.num}</span>
+                  <span className="hidden sm:inline">{item.label}</span>
+                </div>
+              );
+            })}
+          </div>
         </div>
-      </header>
+      </div>
 
-      {/* Main Container */}
-      <main className="flex-grow z-10 w-full max-w-6xl mx-auto px-6 py-6 flex flex-col justify-center items-center">
-
-        {/* Step 1: Camera consent + permission */}
+      {/* Main Content */}
+      <main className="flex-1 w-full max-w-7xl mx-auto px-4 sm:px-6 py-8 flex flex-col justify-center items-center">
+        {/* ══════════ STEP 1: CONSENT & PERMISSION ══════════ */}
         {step === 1 && (
           <motion.div
-            className="w-full max-w-md bg-card/40 backdrop-blur-md border border-card-border rounded-3xl p-8 glow-primary"
-            initial={{ opacity: 0, y: 15 }}
+            key="step-1"
+            initial={{ opacity: 0, y: 12 }}
             animate={{ opacity: 1, y: 0 }}
+            transition={{ duration: 0.25, ease: EDITORIAL_EASE }}
+            className="w-full max-w-lg"
           >
-            {!showCameraStep ? (
-              /* ── Phase A: Consent ── */
-              <>
-                <div className="w-12 h-12 rounded-2xl bg-indigo-500/10 border border-indigo-500/20 flex items-center justify-center text-indigo-500 mb-6">
-                  <Camera className="w-6 h-6" />
-                </div>
-                <h2 className="text-2xl font-bold mb-2">Camera Consent Check</h2>
-                <p className="text-sm text-muted leading-relaxed mb-5">
-                  This demo requires camera access to simulate AI-powered proctoring — periodic frame snapshots are analyzed for integrity detection.
-                </p>
-                <div className="bg-slate-950/20 border border-card-border/80 rounded-2xl p-4 mb-5">
-                  <h4 className="font-bold text-[10px] text-neutral-400 mb-1.5 uppercase tracking-widest">Privacy Guarantee</h4>
-                  <p className="text-xs text-muted leading-relaxed">
-                    Captured frames are analyzed transiently in memory and are never stored, persisted, or shared with any third party. No images are written to disk or retained after analysis.
-                  </p>
-                </div>
-
-                {/* Consent checkbox */}
-                <button
-                  type="button"
-                  onClick={() => setDemoConsented(v => !v)}
-                  className="flex items-start gap-3 text-sm text-foreground cursor-pointer w-full text-left mb-6"
-                >
-                  <span className={`mt-0.5 shrink-0 transition-colors ${demoConsented ? 'text-indigo-400' : 'text-muted'}`}>
-                    {demoConsented
-                      ? <CheckSquare className="w-5 h-5" />
-                      : <Square className="w-5 h-5" />
-                    }
-                  </span>
-                  <span className="leading-relaxed text-muted text-xs">
-                    I understand my camera will be used for this demo session and agree to the privacy terms above.
-                  </span>
-                </button>
-
-                <button
-                  onClick={() => setShowCameraStep(true)}
-                  disabled={!demoConsented}
-                  className="w-full h-12 rounded-xl bg-primary hover:bg-primary-hover text-white font-semibold text-sm flex items-center justify-center gap-2 shadow-lg shadow-indigo-500/20 cursor-pointer active:scale-95 transition-all disabled:opacity-40 disabled:cursor-not-allowed"
-                >
-                  Continue <ArrowRight className="w-4 h-4" />
-                </button>
-              </>
-            ) : (
-              /* ── Phase B: Camera Permission Request ── */
-              <>
-                <div className="w-12 h-12 rounded-2xl bg-indigo-500/10 border border-indigo-500/20 flex items-center justify-center text-indigo-500 mb-6">
-                  <Camera className="w-6 h-6" />
-                </div>
-                <h2 className="text-2xl font-bold mb-2">Allow Camera Access</h2>
-                <p className="text-sm text-muted leading-relaxed mb-6">
-                  Click the button below — your browser will show a permission dialog. Select <strong className="text-foreground">Allow</strong> to start the demo.
-                </p>
-
-                {error && (
-                  <div className="mb-5 p-4 rounded-2xl bg-red-500/10 border border-red-500/20 text-red-400 text-xs flex items-start gap-2">
-                    <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
-                    <span>{error}</span>
-                  </div>
-                )}
-
-                <button
-                  onClick={handleRequestCamera}
-                  disabled={isRequestingPermission}
-                  className="w-full h-12 rounded-xl bg-primary hover:bg-primary-hover text-white font-semibold text-sm flex items-center justify-center gap-2 shadow-lg shadow-indigo-500/20 cursor-pointer active:scale-95 transition-all"
-                >
-                  {isRequestingPermission ? (
-                    <><Loader2 className="w-4 h-4 animate-spin" /> Checking...</>
-                  ) : (
-                    <><Play className="w-4 h-4" /> Grant Camera Permission</>
-                  )}
-                </button>
-
-                <button
-                  onClick={() => setShowCameraStep(false)}
-                  className="mt-4 text-xs text-muted hover:text-foreground transition-colors cursor-pointer w-full text-center"
-                >
-                  ← Back
-                </button>
-              </>
-            )}
-          </motion.div>
-        )}
-
-        {/* Step 2: Facial Registration Baseline */}
-        {step === 2 && (
-          <motion.div
-            className="w-full max-w-md bg-card/40 backdrop-blur-md border border-card-border rounded-3xl p-8 glow-primary flex flex-col items-center"
-            initial={{ opacity: 0, y: 15 }}
-            animate={{ opacity: 1, y: 0 }}
-          >
-            <h2 className="text-2xl font-bold mb-2">Align Face Reference</h2>
-            <p className="text-xs text-muted text-center max-w-xs leading-relaxed mb-6">
-              Position your face in the center of the viewport below. We will analyze a single frame to register your baseline identity signature.
-            </p>
-
-            <div className="w-full aspect-[4/3] rounded-2xl border border-card-border bg-slate-950/60 overflow-hidden relative flex items-center justify-center shadow-inner mb-6">
-              {/* Webcam stream */}
-              <Webcam
-                audio={false}
-                ref={webcamRef}
-                screenshotFormat="image/jpeg"
-                screenshotQuality={0.7}
-                className="w-full h-full object-cover"
-                videoConstraints={{ width: 480, height: 360, facingMode: 'user' }}
-              />
-
-              {/* Target Oval Face Overlay */}
-              <div className="absolute inset-0 border-4 border-slate-950/80 pointer-events-none flex items-center justify-center">
-                <div className="w-44 h-56 border-2 border-dashed border-indigo-400 rounded-[50%] bg-transparent shadow-[0_0_0_100vw_rgba(9,9,11,0.65)]" />
-              </div>
-            </div>
-
-            {error && (
-              <div className="w-full mb-6 p-4 rounded-2xl bg-red-500/10 border border-red-500/20 text-red-400 text-xs flex items-start gap-2">
-                <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
-                <span>{error}</span>
-              </div>
-            )}
-
-            <button
-              onClick={handleCaptureBaseline}
-              disabled={isRegistering}
-              className="w-full h-12 rounded-xl bg-primary hover:bg-primary-hover text-white font-semibold text-sm flex items-center justify-center gap-2 shadow-lg shadow-indigo-500/20 cursor-pointer active:scale-95 transition-all"
-            >
-              {isRegistering ? (
+            <SurfaceCard className="p-6 sm:p-8">
+              {!showCameraStep ? (
                 <>
-                  <Loader2 className="w-4 h-4 animate-spin" />
-                  Analyzing Facial Structure...
+                  <div className="w-11 h-11 rounded-xl bg-primary-tint border border-primary/20 flex items-center justify-center text-primary mb-5">
+                    <Camera className="w-5 h-5" />
+                  </div>
+                  <h1 className="text-2xl font-bold tracking-tight text-foreground mb-2">
+                    Camera Consent Check
+                  </h1>
+                  <p className="text-sm text-muted leading-relaxed mb-5">
+                    This interactive sandbox demonstrates real-time
+                    computer-vision proctoring by analyzing periodic snapshots
+                    from your webcam.
+                  </p>
+
+                  <div className="rounded-xl bg-surface-subtle border border-border p-4 mb-5">
+                    <div className="text-[11px] font-bold uppercase tracking-wider text-foreground mb-1">
+                      Privacy Guarantee
+                    </div>
+                    <p className="text-xs text-muted leading-relaxed">
+                      Captured frames are analyzed transiently in memory and are
+                      never stored, persisted to disk, or shared with third
+                      parties. Sessions are capped at {MAX_DEMO_SCANS} AI scans
+                      or {MAX_DEMO_SECONDS} seconds.
+                    </p>
+                  </div>
+
+                  {hasPermission === true && (
+                    <div className="mb-5 p-3.5 rounded-xl bg-success-tint border border-success-border text-success text-xs flex items-start gap-2">
+                      <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5" />
+                      <span>
+                        Browser camera permission is already granted. Your
+                        camera hardware remains <strong>OFF</strong> until you
+                        tick consent and click <strong>Start Camera</strong>.
+                      </span>
+                    </div>
+                  )}
+
+                  {hasPermission === false && error && (
+                    <div className="mb-5 p-3.5 rounded-xl bg-danger-tint border border-danger-border text-danger text-xs flex items-start gap-2">
+                      <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+                      <span>{error}</span>
+                    </div>
+                  )}
+
+                  <button
+                    type="button"
+                    onClick={() => setDemoConsented((v) => !v)}
+                    className="flex items-start gap-3 text-left w-full mb-6 p-3 rounded-xl border border-border hover:border-border-strong bg-surface transition-colors cursor-pointer"
+                  >
+                    <span
+                      className={`mt-0.5 shrink-0 ${
+                        demoConsented ? 'text-primary' : 'text-muted-subtle'
+                      }`}
+                    >
+                      {demoConsented ? (
+                        <CheckSquare className="w-5 h-5" />
+                      ) : (
+                        <Square className="w-5 h-5" />
+                      )}
+                    </span>
+                    <span className="text-xs text-muted leading-relaxed">
+                      I understand my camera will be used transiently for this
+                      demo session and agree to the privacy terms above.
+                    </span>
+                  </button>
+
+                  {hasPermission === true ? (
+                    <TactileButton
+                      variant="primary"
+                      size="lg"
+                      disabled={!demoConsented}
+                      onClick={() => {
+                        setError('');
+                        addLog('User consented and started camera for baseline setup.', 'info');
+                        setStep(2);
+                      }}
+                      className="w-full"
+                    >
+                      <Camera className="w-4 h-4" />
+                      <span>Start Camera</span>
+                      <ArrowRight className="w-4 h-4" />
+                    </TactileButton>
+                  ) : (
+                    <TactileButton
+                      variant="primary"
+                      size="lg"
+                      disabled={!demoConsented}
+                      onClick={() => setShowCameraStep(true)}
+                      className="w-full"
+                    >
+                      <span>Continue</span>
+                      <ArrowRight className="w-4 h-4" />
+                    </TactileButton>
+                  )}
                 </>
               ) : (
                 <>
-                  <CheckCircle2 className="w-4 h-4" />
-                  Capture & Register Baseline
+                  <div className="w-11 h-11 rounded-xl bg-primary-tint border border-primary/20 flex items-center justify-center text-primary mb-5">
+                    <Camera className="w-5 h-5" />
+                  </div>
+                  <h1 className="text-2xl font-bold tracking-tight text-foreground mb-2">
+                    Allow Camera Access
+                  </h1>
+                  <p className="text-sm text-muted leading-relaxed mb-6">
+                    Click the button below to trigger your browser&apos;s camera
+                    permission prompt, then select{' '}
+                    <strong className="text-foreground">Allow</strong>.
+                  </p>
+
+                  {error && (
+                    <div className="mb-5 p-3.5 rounded-xl bg-danger-tint border border-danger-border text-danger text-xs flex items-start gap-2">
+                      <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+                      <span>{error}</span>
+                    </div>
+                  )}
+
+                  <TactileButton
+                    variant="primary"
+                    size="lg"
+                    disabled={isRequestingPermission}
+                    onClick={handleRequestCamera}
+                    className="w-full"
+                  >
+                    {isRequestingPermission ? (
+                      <>
+                        <Loader2 className="w-4 h-4 animate-spin" />
+                        <span>Checking Camera...</span>
+                      </>
+                    ) : (
+                      <>
+                        <Play className="w-4 h-4" />
+                        <span>Grant Camera Permission</span>
+                      </>
+                    )}
+                  </TactileButton>
+
+                  <button
+                    type="button"
+                    onClick={() => setShowCameraStep(false)}
+                    className="mt-4 w-full text-center text-xs font-medium text-muted hover:text-foreground transition-colors cursor-pointer"
+                  >
+                    Back to consent
+                  </button>
                 </>
               )}
-            </button>
+            </SurfaceCard>
           </motion.div>
         )}
 
-        {/* Step 3: Interactive Proctoring Exam Sandbox */}
+        {/* ══════════ STEP 2: FACIAL BASELINE REGISTRATION ══════════ */}
+        {step === 2 && (
+          <motion.div
+            key="step-2"
+            initial={{ opacity: 0, y: 12 }}
+            animate={{ opacity: 1, y: 0 }}
+            transition={{ duration: 0.25, ease: EDITORIAL_EASE }}
+            className="w-full max-w-lg"
+          >
+            <SurfaceCard className="p-6 sm:p-8 flex flex-col items-center">
+              <h1 className="text-2xl font-bold tracking-tight text-foreground mb-2 text-center">
+                Align Face Reference
+              </h1>
+              <p className="text-xs sm:text-sm text-muted text-center max-w-sm leading-relaxed mb-6">
+                Center your face inside the alignment guide below. A single
+                frame will be analyzed to register your baseline signature.
+              </p>
+
+              <div className="w-full aspect-[4/3] rounded-xl border border-border-strong bg-telemetry-bg overflow-hidden relative flex items-center justify-center mb-6">
+                <Webcam
+                  audio={false}
+                  ref={webcamRef}
+                  screenshotFormat="image/jpeg"
+                  screenshotQuality={0.7}
+                  className="w-full h-full object-cover"
+                  videoConstraints={{
+                    width: 480,
+                    height: 360,
+                    facingMode: 'user',
+                  }}
+                />
+                <div
+                  aria-hidden="true"
+                  className="absolute inset-0 pointer-events-none flex items-center justify-center"
+                >
+                  <div className="w-44 h-56 border-2 border-dashed border-blue-400 rounded-[50%] shadow-[0_0_0_100vw_rgba(15,23,42,0.55)]" />
+                </div>
+              </div>
+
+              {error && (
+                <div className="w-full mb-5 p-3.5 rounded-xl bg-danger-tint border border-danger-border text-danger text-xs flex items-start gap-2">
+                  <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+                  <span>{error}</span>
+                </div>
+              )}
+
+              <TactileButton
+                variant="primary"
+                size="lg"
+                disabled={isRegistering}
+                onClick={handleCaptureBaseline}
+                className="w-full"
+              >
+                {isRegistering ? (
+                  <>
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                    <span>Analyzing Facial Structure...</span>
+                  </>
+                ) : (
+                  <>
+                    <CheckCircle2 className="w-4 h-4" />
+                    <span>Capture &amp; Register Baseline</span>
+                  </>
+                )}
+              </TactileButton>
+
+              <TactileButton
+                variant="secondary"
+                size="md"
+                onClick={handleTurnOffCamera}
+                className="w-full mt-3"
+              >
+                <CameraOff className="w-4 h-4" />
+                <span>Turn Off Camera</span>
+              </TactileButton>
+            </SurfaceCard>
+          </motion.div>
+        )}
+
+        {/* ══════════ STEP 3: ACTIVE PROCTORING SANDBOX ══════════ */}
         {step === 3 && (
-          <div className="w-full grid grid-cols-1 lg:grid-cols-12 gap-4 items-stretch" style={{ height: 'calc(100vh - 9rem)', maxHeight: '800px' }}>
+          <div className="w-full grid grid-cols-1 lg:grid-cols-12 gap-5 items-stretch">
+            {/* Left Column: Camera Viewport + Diagnostics Log */}
+            <div className="lg:col-span-5 flex flex-col gap-4">
+              <SurfaceCard className="p-4">
+                <div className="flex items-center justify-between gap-2 mb-3">
+                  <div className="flex items-center gap-2">
+                    <span className="w-2 h-2 rounded-full bg-danger animate-pulse" />
+                    <span className="text-xs font-bold uppercase tracking-wider text-foreground">
+                      Proctor Active
+                    </span>
+                  </div>
 
-            {/* ── Left column: Camera + Logs ── */}
-            <div className="lg:col-span-5 flex flex-col gap-3 min-h-0">
-
-              {/* Camera feed — fixed aspect, takes ~55% of column height */}
-              <div className="bg-card/40 backdrop-blur-md border border-card-border rounded-2xl p-3 relative flex-shrink-0" style={{ flex: '0 0 auto' }}>
-                <div className="absolute top-2.5 left-3.5 flex items-center gap-1.5 z-20">
-                  <span className="w-1.5 h-1.5 rounded-full bg-red-500 animate-pulse" />
-                  <span className="text-[8px] uppercase font-black tracking-widest text-red-500/80">PROCTOR ACTIVE</span>
+                  <div className="flex items-center gap-2">
+                    {scanCount >= MAX_DEMO_SCANS ? (
+                      <StatusIndicator label="AI PAUSED" tone="warning" />
+                    ) : !isFlagged ? (
+                      <StatusIndicator label="SECURE" tone="ok" />
+                    ) : (
+                      <StatusIndicator label="VIOLATION" tone="danger" pulse />
+                    )}
+                    <button
+                      type="button"
+                      onClick={handleTurnOffCamera}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-border bg-surface-subtle hover:border-border-strong hover:text-danger text-xs font-semibold text-muted transition-colors cursor-pointer"
+                    >
+                      <CameraOff className="w-3.5 h-3.5" />
+                      <span>Turn Off Camera</span>
+                    </button>
+                  </div>
                 </div>
 
-                <div className="flex justify-between items-center mb-2 mt-1">
-                  <span className="text-[10px] font-bold text-neutral-400">Live Feedback Overlay</span>
-                  {scanCount >= 15 ? (
-                    <span className="px-2 py-0.5 rounded-full text-[8px] font-extrabold bg-amber-500/10 text-amber-400 border border-amber-500/20">AI PAUSED</span>
-                  ) : !isFlagged ? (
-                    <span className="px-2 py-0.5 rounded-full text-[8px] font-extrabold bg-emerald-500/10 text-emerald-500 border border-emerald-500/20">SECURE</span>
-                  ) : (
-                    <span className="px-2 py-0.5 rounded-full text-[8px] font-extrabold bg-red-500/10 text-red-500 border border-red-500/20 animate-pulse">VIOLATION</span>
-                  )}
-                </div>
-
-                {/* Demo limit indicator */}
-                <div className="flex items-center gap-3 mb-2 px-0.5">
-                  {/* Scan budget bar */}
-                  <div className="flex-1">
-                    <div className="flex justify-between items-center mb-0.5">
-                      <span className="text-[8px] text-neutral-500 font-bold uppercase tracking-wider">AI Scans</span>
-                      <span className={`text-[8px] font-mono font-bold ${scanCount >= 15 ? 'text-amber-400' : scanCount >= 10 ? 'text-amber-500' : 'text-emerald-500'}`}>
-                        {Math.min(scanCount, 15)}/15
+                {/* Scan Budget & Timer */}
+                <div className="grid grid-cols-2 gap-3 mb-3 p-2.5 rounded-lg bg-surface-subtle border border-border">
+                  <div>
+                    <div className="flex items-center justify-between text-[11px] font-medium text-muted mb-1">
+                      <span>AI Scans</span>
+                      <span className="font-mono font-bold text-foreground tabular-nums">
+                        {Math.min(scanCount, MAX_DEMO_SCANS)}/{MAX_DEMO_SCANS}
                       </span>
                     </div>
-                    <div className="w-full h-1 bg-slate-800 rounded-full overflow-hidden">
+                    <div className="w-full h-1.5 bg-border rounded-full overflow-hidden">
                       <div
-                        className={`h-full rounded-full transition-all duration-500 ${
-                          scanCount >= 15 ? 'bg-amber-400' : scanCount >= 10 ? 'bg-amber-500' : 'bg-emerald-500'
+                        className={`h-full rounded-full transition-all duration-300 ${
+                          scanCount >= MAX_DEMO_SCANS
+                            ? 'bg-warning'
+                            : scanCount >= 10
+                            ? 'bg-warning'
+                            : 'bg-success'
                         }`}
-                        style={{ width: `${Math.min((scanCount / 15) * 100, 100)}%` }}
+                        style={{
+                          width: `${Math.min(
+                            (scanCount / MAX_DEMO_SCANS) * 100,
+                            100,
+                          )}%`,
+                        }}
                       />
                     </div>
                   </div>
-                  {/* Time remaining */}
-                  <div className="text-right shrink-0">
-                    <div className="text-[8px] text-neutral-500 font-bold uppercase tracking-wider mb-0.5">Time Left</div>
-                    <span className={`text-[9px] font-mono font-bold ${
-                      sessionDuration >= 90 ? 'text-red-400' : sessionDuration >= 60 ? 'text-amber-400' : 'text-muted'
-                    }`}>
-                      {Math.floor(Math.max(0, 120 - sessionDuration) / 60).toString().padStart(2, '0')}:
-                      {(Math.max(0, 120 - sessionDuration) % 60).toString().padStart(2, '0')}
-                    </span>
+
+                  <div className="text-right">
+                    <div className="text-[11px] font-medium text-muted">
+                      Time Remaining
+                    </div>
+                    <div
+                      className={`font-mono text-xs font-bold tabular-nums mt-0.5 ${
+                        timeRemaining <= 30 ? 'text-danger' : 'text-foreground'
+                      }`}
+                    >
+                      {Math.floor(timeRemaining / 60)
+                        .toString()
+                        .padStart(2, '0')}
+                      :{(timeRemaining % 60).toString().padStart(2, '0')}
+                    </div>
                   </div>
                 </div>
 
-                <div className="relative w-full aspect-[4/3] bg-slate-950 rounded-xl overflow-hidden border border-card-border flex items-center justify-center">
+                {/* Dark Telemetry Webcam Frame */}
+                <div className="relative w-full aspect-[4/3] bg-telemetry-bg rounded-xl overflow-hidden border border-border-strong flex items-center justify-center">
                   <Webcam
                     audio={false}
                     ref={webcamRef}
                     screenshotFormat="image/jpeg"
                     screenshotQuality={0.7}
-                    className={`w-full h-full object-cover transition-opacity duration-300 ${faceMissingAlert ? 'opacity-35' : 'opacity-80'}`}
-                    videoConstraints={{ width: 480, height: 360, facingMode: 'user' }}
+                    className={`w-full h-full object-cover transition-opacity duration-300 ${
+                      faceMissingAlert ? 'opacity-40' : 'opacity-90'
+                    }`}
+                    videoConstraints={{
+                      width: 480,
+                      height: 360,
+                      facingMode: 'user',
+                    }}
                   />
 
-                  {/* Scan line */}
-                  <div className="absolute inset-0 pointer-events-none z-10 border border-white/5 rounded-xl">
-                    <motion.div
-                      className="absolute left-0 w-full h-0.5 bg-gradient-to-r from-transparent via-indigo-500/50 to-transparent shadow-[0_0_10px_#6366f1] z-10"
-                      animate={{ top: ['0%', '98%', '0%'] }}
-                      transition={{ duration: 4, repeat: Infinity, ease: 'easeInOut' }}
-                    />
+                  <div
+                    aria-hidden="true"
+                    className="absolute inset-0 pointer-events-none z-10"
+                  >
+                    <div className="scan-line" />
                   </div>
 
-                  {/* Bounding box */}
                   <AnimatePresence>
-                    {!faceMissingAlert && (
-                      <motion.div className="absolute inset-0 flex items-center justify-center pointer-events-none" initial={{ opacity: 0 }} animate={{ opacity: 1 }}>
-                        <div className={`w-40 h-40 border-2 rounded-xl flex items-start justify-start p-1 ${isFlagged ? 'border-red-500 shadow-[0_0_15px_rgba(239,68,68,0.25)]' : 'border-emerald-500 shadow-[0_0_15px_rgba(16,185,129,0.25)]'}`}>
-                          <span className={`text-[7px] font-bold px-1 py-0.5 rounded border ${isFlagged ? 'bg-red-950/80 text-red-400 border-red-500/20' : 'bg-emerald-950/80 text-emerald-400 border-emerald-500/20'}`}>
+                    {!faceMissingAlert ? (
+                      <motion.div
+                        key="face-box"
+                        initial={{ opacity: 0 }}
+                        animate={{ opacity: 1 }}
+                        className="absolute inset-0 flex items-center justify-center pointer-events-none z-20"
+                      >
+                        <div
+                          className={`w-40 h-44 border-2 rounded-xl flex items-start p-1.5 ${
+                            isFlagged
+                              ? 'border-red-500 bg-red-950/10'
+                              : 'border-emerald-400 bg-emerald-950/5'
+                          }`}
+                        >
+                          <span
+                            className={`text-[9px] font-mono font-semibold px-1.5 py-0.5 rounded border ${
+                              isFlagged
+                                ? 'bg-slate-950/85 text-red-300 border-red-500/40'
+                                : 'bg-slate-950/85 text-emerald-300 border-emerald-500/40'
+                            }`}
+                          >
                             {isFlagged ? 'FLAGGED' : 'VERIFIED'}
                           </span>
                         </div>
                       </motion.div>
-                    )}
-                    {faceMissingAlert && (
-                      <motion.div className="absolute inset-0 flex flex-col items-center justify-center bg-red-950/20 border-2 border-red-500 pointer-events-none p-4" initial={{ opacity: 0 }} animate={{ opacity: 1 }}>
-                        <AlertTriangle className="w-7 h-7 text-red-500 mb-1 animate-bounce" />
-                        <span className="text-[9px] text-red-500 font-extrabold bg-red-950/85 px-2 py-0.5 rounded border border-red-500/20 uppercase tracking-wider">Candidate Missing</span>
+                    ) : (
+                      <motion.div
+                        key="face-missing"
+                        initial={{ opacity: 0 }}
+                        animate={{ opacity: 1 }}
+                        className="absolute inset-0 flex flex-col items-center justify-center bg-red-950/40 border-2 border-red-500 pointer-events-none p-4 z-20"
+                      >
+                        <AlertTriangle className="w-7 h-7 text-red-400 mb-1.5" />
+                        <span className="text-[10px] text-red-200 font-mono font-bold bg-slate-950/85 px-2.5 py-1 rounded border border-red-500/40 uppercase tracking-wider">
+                          Candidate Missing
+                        </span>
                       </motion.div>
                     )}
                   </AnimatePresence>
                 </div>
-              </div>
+              </SurfaceCard>
 
-              {/* Diagnostics log — fills remaining space, scrolls internally */}
-              <div className="bg-card/40 backdrop-blur-md border border-card-border rounded-2xl p-3 flex flex-col min-h-0 flex-1">
-                <div className="flex items-center gap-2 mb-2 shrink-0">
-                  <Terminal className="w-3.5 h-3.5 text-indigo-400" />
-                  <span className="text-[9px] font-bold text-neutral-400 uppercase tracking-widest">Diagnostics Console</span>
-                  <span className="ml-auto text-[8px] font-mono text-muted">{logs.length} events</span>
+              {/* Diagnostics Terminal */}
+              <SurfaceCard className="p-4 flex flex-col">
+                <div className="flex items-center justify-between mb-2.5">
+                  <div className="flex items-center gap-2">
+                    <Terminal className="w-4 h-4 text-primary" />
+                    <span className="text-xs font-bold uppercase tracking-wider text-foreground">
+                      Diagnostics Console
+                    </span>
+                  </div>
+                  <span className="text-[11px] font-mono text-muted-subtle tabular-nums">
+                    {logs.length} events
+                  </span>
                 </div>
-                <div className="bg-slate-950 border border-card-border/80 rounded-xl p-3 font-mono text-[9px] flex-1 overflow-y-auto text-emerald-400 shadow-inner min-h-0">
+
+                <div
+                  ref={consoleContainerRef}
+                  className="bg-telemetry-bg text-telemetry-text border border-border-strong rounded-xl p-3 font-mono text-[11px] h-48 overflow-y-auto space-y-1"
+                >
                   {logs.map((log) => (
-                    <div key={log.id} className={`mb-1 leading-relaxed ${
-                      log.type === 'warn' ? 'text-amber-400' :
-                      log.type === 'alert' ? 'text-red-400' : 'text-emerald-400'
-                    }`}>
-                      <span className="text-neutral-600">[{log.time}]</span> {log.text}
+                    <div
+                      key={log.id}
+                      className={`leading-relaxed ${
+                        log.type === 'warn'
+                          ? 'text-amber-300'
+                          : log.type === 'alert'
+                          ? 'text-red-300'
+                          : 'text-emerald-300'
+                      }`}
+                    >
+                      <span className="text-slate-500 mr-1.5">
+                        [{log.time}]
+                      </span>
+                      <span>{log.text}</span>
                     </div>
                   ))}
-                  <div ref={consoleEndRef} />
                 </div>
-              </div>
+              </SurfaceCard>
             </div>
 
-            {/* ── Right column: Exam question card ── */}
-            <div className="lg:col-span-7 flex flex-col min-h-0">
-              <div className="bg-card/45 backdrop-blur-md border border-card-border rounded-2xl p-5 flex flex-col flex-1 min-h-0">
-
-                {/* Card header */}
-                <div className="flex justify-between items-center border-b border-card-border/50 pb-3 mb-4 shrink-0">
-                  <div>
-                    <span className="text-[9px] bg-indigo-500/10 text-indigo-400 border border-indigo-500/20 px-2 py-0.5 rounded-full font-bold">
-                      Section 1: AI Integration Basics
-                    </span>
-                    <h3 className="font-bold text-base text-foreground mt-1">Mock Exam Session</h3>
-                  </div>
-                  <div className="text-right">
-                    <span className="text-[9px] font-bold text-neutral-400 uppercase tracking-wider block">Duration</span>
-                    <span className="font-mono text-sm font-bold text-indigo-500">
-                      {Math.floor(sessionDuration / 60).toString().padStart(2, '0')}:
-                      {(sessionDuration % 60).toString().padStart(2, '0')}
-                    </span>
-                  </div>
-                </div>
-
-                {/* Question body — scrolls only if content is huge */}
-                <div className="flex-1 min-h-0 overflow-y-auto pr-1">
-                  <div className="flex justify-between items-center mb-3">
-                    <span className="text-xs text-indigo-400 font-bold uppercase tracking-wider">
-                      Question {currentQuestion + 1} of {mockQuestions.length}
-                    </span>
-                    <span className="text-[10px] text-muted">Auto-saved</span>
+            {/* Right Column: Mock Exam Workspace */}
+            <div className="lg:col-span-7 flex flex-col">
+              <SurfaceCard className="p-5 sm:p-6 flex flex-col flex-1 justify-between">
+                <div>
+                  <div className="flex flex-wrap items-center justify-between gap-3 border-b border-border pb-4 mb-5">
+                    <div>
+                      <span className="inline-flex items-center px-2.5 py-0.5 rounded-md bg-primary-tint text-primary text-[11px] font-semibold">
+                        Section 1 · Proctoring Integration Basics
+                      </span>
+                      <h2 className="text-lg font-bold text-foreground mt-1.5">
+                        Mock Assessment Session
+                      </h2>
+                    </div>
+                    <div className="text-right">
+                      <span className="text-[10px] font-semibold uppercase tracking-wider text-muted-subtle block">
+                        Elapsed Time
+                      </span>
+                      <span className="font-mono text-base font-bold text-primary tabular-nums">
+                        {Math.floor(sessionDuration / 60)
+                          .toString()
+                          .padStart(2, '0')}
+                        :{(sessionDuration % 60).toString().padStart(2, '0')}
+                      </span>
+                    </div>
                   </div>
 
-                  <p className="font-semibold text-sm leading-relaxed mb-4 text-foreground">
-                    {mockQuestions[currentQuestion].question}
+                  {/* Question Progress Indicators */}
+                  <div className="flex items-center justify-between mb-4">
+                    <span className="text-xs font-bold uppercase tracking-wider text-primary">
+                      Question {currentQuestion + 1} of{' '}
+                      {MOCK_QUESTIONS.length}
+                    </span>
+                    <div className="flex items-center gap-1.5">
+                      {MOCK_QUESTIONS.map((q, idx) => {
+                        const answered = Boolean(selectedAnswers[idx]);
+                        const active = currentQuestion === idx;
+                        return (
+                          <button
+                            key={q.id}
+                            type="button"
+                            onClick={() => setCurrentQuestion(idx)}
+                            className={`w-7 h-7 rounded-lg font-mono text-xs font-semibold border transition-colors cursor-pointer ${
+                              active
+                                ? 'bg-primary text-white border-primary'
+                                : answered
+                                ? 'bg-success-tint text-success border-success-border'
+                                : 'bg-surface-subtle text-muted border-border hover:border-border-strong'
+                            }`}
+                          >
+                            {idx + 1}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  <p className="text-base font-semibold text-foreground leading-relaxed mb-5">
+                    {MOCK_QUESTIONS[currentQuestion].question}
                   </p>
 
-                  <div className="space-y-2">
-                    {mockQuestions[currentQuestion].options.map((option, idx) => {
+                  <div className="space-y-2.5">
+                    {MOCK_QUESTIONS[currentQuestion].options.map((option) => {
                       const letter = option.charAt(0);
-                      const isSelected = selectedAnswers[currentQuestion] === letter;
+                      const isSelected =
+                        selectedAnswers[currentQuestion] === letter;
                       return (
                         <button
-                          key={idx}
+                          key={option}
+                          type="button"
                           onClick={() => handleAnswer(letter)}
-                          className={`w-full text-left p-3 rounded-xl border text-xs font-medium transition-all cursor-pointer ${
+                          className={`w-full text-left p-3.5 rounded-xl border text-sm font-medium transition-colors cursor-pointer ${
                             isSelected
-                              ? 'tab-selected'
-                              : 'bg-slate-950/5 border-card-border hover:bg-neutral-100 dark:hover:bg-neutral-800/40 text-muted hover:text-foreground'
+                              ? 'bg-primary-tint border-primary text-primary font-semibold'
+                              : 'bg-surface border-border text-foreground hover:bg-surface-subtle hover:border-border-strong'
                           }`}
                         >
                           {option}
@@ -741,58 +1165,83 @@ export default function DemoPage() {
                   </div>
                 </div>
 
-                {/* Navigation footer */}
-                <div className="flex justify-between items-center pt-3 border-t border-card-border/30 shrink-0 mt-3">
-                  <button
-                    onClick={() => setCurrentQuestion(prev => Math.max(0, prev - 1))}
+                {/* Navigation Footer */}
+                <div className="flex items-center justify-between pt-5 mt-6 border-t border-border">
+                  <TactileButton
+                    variant="secondary"
+                    size="md"
                     disabled={currentQuestion === 0}
-                    className="py-2 px-4 rounded-xl border border-card-border text-xs font-bold hover:bg-neutral-100 dark:hover:bg-neutral-800 disabled:opacity-40 transition-all cursor-pointer text-foreground"
+                    onClick={() =>
+                      setCurrentQuestion((prev) => Math.max(0, prev - 1))
+                    }
                   >
                     Previous
-                  </button>
-                  {currentQuestion < mockQuestions.length - 1 ? (
-                    <button
-                      onClick={() => setCurrentQuestion(prev => Math.min(mockQuestions.length - 1, prev + 1))}
-                      className="py-2 px-5 rounded-xl bg-card border border-card-border hover:bg-neutral-100 dark:hover:bg-neutral-800 text-foreground text-xs font-bold transition-all cursor-pointer"
+                  </TactileButton>
+
+                  {currentQuestion < MOCK_QUESTIONS.length - 1 ? (
+                    <TactileButton
+                      variant="secondary"
+                      size="md"
+                      onClick={() =>
+                        setCurrentQuestion((prev) =>
+                          Math.min(MOCK_QUESTIONS.length - 1, prev + 1),
+                        )
+                      }
                     >
-                      Next Question
-                    </button>
+                      <span>Next Question</span>
+                      <ArrowRight className="w-3.5 h-3.5" />
+                    </TactileButton>
                   ) : (
-                    <button
+                    <TactileButton
+                      variant="primary"
+                      size="md"
                       onClick={handleFinishExam}
-                      className="btn-shimmer py-2 px-6 rounded-xl text-white text-xs font-bold transition-all shadow-md cursor-pointer"
                     >
-                      Finish &amp; View Report
-                    </button>
+                      <span>Finish &amp; View Report</span>
+                      <ArrowRight className="w-3.5 h-3.5" />
+                    </TactileButton>
                   )}
                 </div>
-              </div>
+              </SurfaceCard>
             </div>
 
-            {/* Focus loss warning popover */}
+            {/* Focus Loss Warning Modal */}
             <AnimatePresence>
               {showFocusWarning && (
                 <motion.div
-                  className="fixed inset-0 bg-slate-950/80 backdrop-blur-md flex items-center justify-center z-50 p-6"
-                  initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }}
+                  initial={{ opacity: 0 }}
+                  animate={{ opacity: 1 }}
+                  exit={{ opacity: 0 }}
+                  className="fixed inset-0 bg-slate-900/50 backdrop-blur-xs flex items-center justify-center z-50 p-6"
                 >
                   <motion.div
-                    className="bg-card border-2 border-red-500 rounded-3xl p-8 max-w-md w-full text-center relative shadow-[0_0_30px_rgba(239,68,68,0.2)]"
-                    initial={{ scale: 0.9, y: 15 }} animate={{ scale: 1, y: 0 }} exit={{ scale: 0.9, y: 15 }}
+                    initial={{ scale: 0.96, y: 10 }}
+                    animate={{ scale: 1, y: 0 }}
+                    exit={{ scale: 0.96, y: 10 }}
+                    transition={{ duration: 0.2, ease: EDITORIAL_EASE }}
+                    className="bg-surface border-2 border-danger rounded-2xl p-6 sm:p-8 max-w-md w-full text-center shadow-lg"
                   >
-                    <div className="w-14 h-14 rounded-full bg-red-500/10 border border-red-500/20 flex items-center justify-center text-red-500 mx-auto mb-5 animate-pulse">
-                      <AlertTriangle className="w-7 h-7" />
+                    <div className="w-12 h-12 rounded-full bg-danger-tint border border-danger-border flex items-center justify-center text-danger mx-auto mb-4">
+                      <AlertTriangle className="w-6 h-6" />
                     </div>
-                    <h3 className="text-xl font-bold text-red-500 mb-2 uppercase tracking-wide">Focus Lost!</h3>
+                    <h3 className="text-lg font-bold text-danger mb-2">
+                      Focus Lost Warning
+                    </h3>
                     <p className="text-sm text-muted leading-relaxed mb-6">
-                      Exiting the exam tab is logged as a violation in the proctoring journal.
+                      Exiting the exam tab or clicking outside the assessment
+                      window is logged as a violation in the proctoring journal.
                     </p>
-                    <button
-                      onClick={() => { setShowFocusWarning(false); addLog('Focus returned to exam sheet.', 'info'); }}
-                      className="w-full h-11 rounded-xl bg-red-500 hover:bg-red-600 text-white font-semibold text-xs uppercase tracking-wider transition-all shadow-md shadow-red-500/20 cursor-pointer active:scale-95"
+                    <TactileButton
+                      variant="danger"
+                      size="md"
+                      onClick={() => {
+                        setShowFocusWarning(false);
+                        addLog('Focus returned to exam sheet.', 'info');
+                      }}
+                      className="w-full"
                     >
                       Return to Exam
-                    </button>
+                    </TactileButton>
                   </motion.div>
                 </motion.div>
               )}
@@ -800,132 +1249,185 @@ export default function DemoPage() {
           </div>
         )}
 
-        {/* Step 4: Summary Report Card */}
+        {/* ══════════ STEP 4: SUMMARY REPORT ══════════ */}
         {step === 4 && (
           <motion.div
-            className="w-full max-w-2xl bg-card/45 backdrop-blur-md border border-card-border rounded-3xl p-8 glow-primary"
-            initial={{ opacity: 0, y: 15 }}
+            key="step-4"
+            initial={{ opacity: 0, y: 12 }}
             animate={{ opacity: 1, y: 0 }}
+            transition={{ duration: 0.25, ease: EDITORIAL_EASE }}
+            className="w-full max-w-2xl"
           >
-            <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center border-b border-card-border/50 pb-5 mb-6 gap-4">
-              <div>
-                <span className="text-[10px] bg-emerald-500/10 text-emerald-400 border border-emerald-500/20 px-2.5 py-0.5 rounded-full font-bold">
-                  Demo Session Complete
-                </span>
-                <h2 className="text-2xl font-bold mt-1.5">Proctor Session Journal</h2>
-              </div>
-              <div className="bg-slate-950 border border-card-border/60 rounded-2xl p-4 flex gap-6 shadow-inner">
-                <div className="text-center">
-                  <span className="text-[9px] text-neutral-500 uppercase font-black block">INTEGRITY</span>
-                  <span className={`font-mono text-lg font-bold ${calculateIntegrityScore() > 60 ? 'text-emerald-500' : 'text-red-500'}`}>
-                    {calculateIntegrityScore()}%
-                  </span>
+            <SurfaceCard className="p-6 sm:p-8">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-border pb-5 mb-6">
+                <div>
+                  <StatusIndicator
+                    label="Demo Session Complete"
+                    tone="ok"
+                    className="mb-2"
+                  />
+                  <h1 className="text-2xl font-bold tracking-tight text-foreground">
+                    Proctor Session Journal
+                  </h1>
                 </div>
-                <div className="w-[1px] bg-card-border" />
-                <div className="text-center">
-                  <span className="text-[9px] text-neutral-500 uppercase font-black block">TIMINGS</span>
-                  <span className="font-mono text-lg font-bold text-indigo-400">
-                    {sessionDuration}s
-                  </span>
-                </div>
-              </div>
-            </div>
 
-            <div className="space-y-5">
-              {/* Exam review stats */}
-              <div>
-                <h4 className="font-bold text-xs text-neutral-400 uppercase tracking-wider mb-2">Metrics Summary</h4>
-                <div className="grid grid-cols-3 gap-4">
-                  <div className="p-3.5 bg-slate-950/20 border border-card-border rounded-2xl">
-                    <span className="text-[9px] text-neutral-500 block">AI Scans Run</span>
-                    <span className="font-bold text-sm font-mono mt-0.5 block">{scanCount}</span>
-                  </div>
-                  <div className="p-3.5 bg-slate-950/20 border border-card-border rounded-2xl">
-                    <span className="text-[9px] text-neutral-500 block">Questions Answered</span>
-                    <span className="font-bold text-sm font-mono mt-0.5 block">
-                      {Object.keys(selectedAnswers).length} / {mockQuestions.length}
+                <div className="bg-surface-subtle border border-border rounded-xl px-5 py-3 flex items-center gap-6">
+                  <div className="text-center">
+                    <span className="text-[10px] font-semibold uppercase tracking-wider text-muted-subtle block">
+                      Integrity
+                    </span>
+                    <span
+                      className={`font-mono text-xl font-bold tabular-nums ${
+                        integrityScore > 60 ? 'text-success' : 'text-danger'
+                      }`}
+                    >
+                      {integrityScore}%
                     </span>
                   </div>
-                  <div className="p-3.5 bg-slate-950/20 border border-card-border rounded-2xl">
-                    <span className="text-[9px] text-neutral-500 block">Violations Logged</span>
-                    <span className="font-bold text-sm font-mono mt-0.5 block text-amber-500">{journal.length}</span>
+                  <div className="w-px h-8 bg-border" />
+                  <div className="text-center">
+                    <span className="text-[10px] font-semibold uppercase tracking-wider text-muted-subtle block">
+                      Duration
+                    </span>
+                    <span className="font-mono text-xl font-bold text-primary tabular-nums">
+                      {sessionDuration}s
+                    </span>
                   </div>
                 </div>
               </div>
 
-              {/* Detailed Journal Log list */}
-              <div>
-                <h4 className="font-bold text-xs text-neutral-400 uppercase tracking-wider mb-2">Chronological Alerts Journal</h4>
-                {journal.length === 0 ? (
-                  <div className="bg-emerald-500/5 border border-emerald-500/10 rounded-2xl p-6 text-center text-emerald-500 flex flex-col items-center gap-2">
-                    <CheckCircle2 className="w-8 h-8" />
-                    <span className="text-xs font-bold">Perfect session. Zero violations logged.</span>
-                    <span className="text-[10px] text-emerald-500/70">Candidate was focused and workspace was fully secure.</span>
+              <div className="space-y-6">
+                <div>
+                  <h2 className="text-xs font-bold uppercase tracking-wider text-muted-subtle mb-2.5">
+                    Metrics Summary
+                  </h2>
+                  <div className="grid grid-cols-3 gap-3">
+                    <div className="p-3.5 rounded-xl bg-surface-subtle border border-border">
+                      <span className="text-[11px] text-muted block">
+                        AI Scans Run
+                      </span>
+                      <span className="font-mono text-base font-bold text-foreground tabular-nums mt-0.5 block">
+                        {scanCount}
+                      </span>
+                    </div>
+                    <div className="p-3.5 rounded-xl bg-surface-subtle border border-border">
+                      <span className="text-[11px] text-muted block">
+                        Answered
+                      </span>
+                      <span className="font-mono text-base font-bold text-foreground tabular-nums mt-0.5 block">
+                        {Object.keys(selectedAnswers).length} /{' '}
+                        {MOCK_QUESTIONS.length}
+                      </span>
+                    </div>
+                    <div className="p-3.5 rounded-xl bg-surface-subtle border border-border">
+                      <span className="text-[11px] text-muted block">
+                        Violations
+                      </span>
+                      <span
+                        className={`font-mono text-base font-bold tabular-nums mt-0.5 block ${
+                          journal.length > 0 ? 'text-warning' : 'text-success'
+                        }`}
+                      >
+                        {journal.length}
+                      </span>
+                    </div>
                   </div>
-                ) : (
-                  <div className="border border-card-border rounded-2xl overflow-hidden divide-y divide-card-border/50 max-h-48 overflow-y-auto">
-                    {journal.map((item, idx) => (
-                      <div key={idx} className="p-3.5 bg-slate-950/10 flex justify-between items-start gap-4 text-xs">
-                        <div>
-                          <div className="flex items-center gap-2 mb-1">
-                            <span className="font-mono text-[10px] text-neutral-500 font-bold">{item.time}</span>
-                            <span className="font-bold text-amber-500 dark:text-amber-400">{item.type}</span>
+                </div>
+
+                <div>
+                  <div className="flex items-center justify-between mb-2.5">
+                    <h2 className="text-xs font-bold uppercase tracking-wider text-muted-subtle">
+                      Chronological Alerts Journal
+                    </h2>
+                    <button
+                      type="button"
+                      onClick={handleExportReport}
+                      className="inline-flex items-center gap-1.5 text-xs font-semibold text-primary hover:underline cursor-pointer"
+                    >
+                      <Download className="w-3.5 h-3.5" />
+                      <span>Export JSON</span>
+                    </button>
+                  </div>
+
+                  {journal.length === 0 ? (
+                    <div className="bg-success-tint border border-success-border rounded-xl p-6 text-center text-success flex flex-col items-center gap-1.5">
+                      <ShieldCheck className="w-7 h-7" />
+                      <span className="text-sm font-bold">
+                        Perfect session · Zero violations logged
+                      </span>
+                      <span className="text-xs opacity-90">
+                        Candidate maintained steady focus and a secure browser
+                        viewport.
+                      </span>
+                    </div>
+                  ) : (
+                    <div className="border border-border rounded-xl overflow-hidden divide-y divide-border max-h-52 overflow-y-auto">
+                      {journal.map((item, idx) => (
+                        <div
+                          key={`${item.time}-${idx}`}
+                          className="p-3.5 bg-surface flex items-start justify-between gap-4 text-xs"
+                        >
+                          <div>
+                            <div className="flex items-center gap-2 mb-1">
+                              <span className="font-mono text-[11px] font-semibold text-muted-subtle">
+                                {item.time}
+                              </span>
+                              <span className="font-bold text-warning">
+                                {item.type}
+                              </span>
+                            </div>
+                            <p className="text-muted leading-relaxed">
+                              {item.details}
+                            </p>
                           </div>
-                          <p className="text-muted leading-relaxed text-[11px]">{item.details}</p>
+                          <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-danger-tint text-danger border border-danger-border shrink-0">
+                            FLAGGED
+                          </span>
                         </div>
-                        <span className="px-2 py-0.5 rounded text-[8px] font-bold bg-red-500/10 text-red-500 border border-red-500/20 shrink-0">
-                          FLAGGED
-                        </span>
-                      </div>
-                    ))}
-                  </div>
-                )}
+                      ))}
+                    </div>
+                  )}
+                </div>
               </div>
-            </div>
 
-            {/* CTAs */}
-            <div className="flex flex-col sm:flex-row gap-4 mt-8 pt-6 border-t border-card-border/30">
-              <button
-                onClick={() => {
-                  setStep(1);
-                  setHasPermission(null);
-                  setError('');
-                  setRegisteredFace(null);
-                  setSelectedAnswers({});
-                  setCurrentQuestion(0);
-                  setLogs([]);
-                  setJournal([]);
-                  setSessionDuration(0);
-                  setScanCount(0);
-                  setApiJsonTrace(null);
-                  setLiveResults(null);
-                  setExamFinished(false);
-                }}
-                className="flex-1 h-12 rounded-xl bg-card border border-card-border hover:bg-neutral-100 dark:hover:bg-neutral-800 text-foreground font-semibold text-xs uppercase tracking-wider transition-all cursor-pointer active:scale-95 flex items-center justify-center gap-1.5"
-              >
-                <RotateCcw className="w-3.5 h-3.5" />
-                Retry Live Sandbox
-              </button>
+              <div className="flex flex-col sm:flex-row gap-3 mt-8 pt-6 border-t border-border">
+                <TactileButton
+                  variant="secondary"
+                  size="lg"
+                  onClick={handleResetDemo}
+                  className="flex-1"
+                >
+                  <RotateCcw className="w-4 h-4" />
+                  <span>Retry Live Sandbox</span>
+                </TactileButton>
 
-              <Link
-                href="/register"
-                className="flex-grow flex-shrink-0 sm:w-64 h-12 rounded-xl bg-primary hover:bg-primary-hover text-white font-semibold text-xs uppercase tracking-wider transition-all shadow-md shadow-indigo-500/20 active:scale-95 flex items-center justify-center gap-1.5 cursor-pointer"
-              >
-                Register as Educator
-                <ArrowRight className="w-3.5 h-3.5" />
-              </Link>
-            </div>
+                <Link
+                  href="/register"
+                  className="flex-1 inline-flex items-center justify-center gap-2 px-6 py-3 rounded-xl bg-primary text-white border border-primary hover:bg-primary-hover text-sm font-semibold transition-colors"
+                >
+                  <span>Register as Educator</span>
+                  <ArrowRight className="w-4 h-4" />
+                </Link>
+              </div>
+            </SurfaceCard>
           </motion.div>
         )}
       </main>
 
       {/* Footer */}
-      <footer className="w-full border-t border-card-border py-6 bg-card/30 backdrop-blur-md z-10">
-        <div className="max-w-7xl mx-auto px-6 flex flex-col sm:flex-row items-center justify-between gap-4 text-xs text-neutral-500">
-          <span>&copy; {new Date().getFullYear()} ProctorPal. All rights reserved.</span>
-          <div className="flex gap-4">
-            <Link href="/" className="hover:text-foreground transition-colors">Back to Homepage</Link>
-            <span className="hover:text-foreground transition-colors cursor-pointer">Privacy Policy</span>
+      <footer className="border-t border-border bg-surface py-6">
+        <div className="max-w-7xl mx-auto px-4 sm:px-6 flex flex-col sm:flex-row items-center justify-between gap-4 text-xs text-muted">
+          <BrandMark href="/" size="sm" />
+          <div className="flex items-center gap-5">
+            <Link href="/" className="hover:text-foreground transition-colors">
+              Homepage
+            </Link>
+            <Link
+              href="/login"
+              className="hover:text-foreground transition-colors"
+            >
+              Sign In
+            </Link>
           </div>
         </div>
       </footer>

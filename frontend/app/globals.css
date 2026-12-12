@@ -1,73 +1,78 @@
 @import "tailwindcss";
 
 /* ============================================================
-   TAILWIND V4: Theme tokens — maps Tailwind's colour utilities
-   to our custom CSS vars so light/dark switching works.
-   --color-* = the var Tailwind v4 uses for bg-*, text-*, etc.
-   We use inline: to forward to our own --primary var.
+   TAILWIND V4 DESIGN SYSTEM — "Academic Editorial Slate & Cobalt"
+   Light-mode-only institutional assessment architecture.
    ============================================================ */
 @theme inline {
+  --color-background:      var(--background);
+  --color-surface:         var(--surface);
+  --color-surface-subtle:  var(--surface-subtle);
+  --color-foreground:      var(--foreground);
+  --color-muted:           var(--muted);
+  --color-muted-subtle:    var(--muted-subtle);
+  --color-border:          var(--border);
+  --color-border-strong:   var(--border-strong);
+
   --color-primary:         var(--primary);
   --color-primary-hover:   var(--primary-hover);
-  --color-background:      var(--background);
-  --color-foreground:      var(--foreground);
-  --color-card:            var(--card);
-  --color-muted:           var(--muted);
-  --color-card-border:     var(--card-border);
+  --color-primary-tint:    var(--primary-tint);
+
+  --color-success:         var(--success);
+  --color-success-tint:    var(--success-tint);
+  --color-success-border:  var(--success-border);
+
+  --color-warning:         var(--warning);
+  --color-warning-tint:    var(--warning-tint);
+  --color-warning-border:  var(--warning-border);
+
+  --color-danger:          var(--danger);
+  --color-danger-tint:     var(--danger-tint);
+  --color-danger-border:   var(--danger-border);
+
+  --color-telemetry-bg:    var(--telemetry-bg);
+  --color-telemetry-text:  var(--telemetry-text);
+
+  --font-sans:             var(--font-plus-jakarta), system-ui, -apple-system, sans-serif;
+  --font-display:          var(--font-fraunces), Georgia, serif;
+  --font-mono:             var(--font-jetbrains-mono), ui-monospace, SFMono-Regular, monospace;
 }
 
-/* ============================================================
-   DARK-FIRST: default vars = dark mode so there's ZERO flash
-   ============================================================ */
 :root {
-  /* Dark defaults so SSR/hydration renders dark immediately */
-  --background: #030712;
-  --foreground: #f3f4f6;
-  --card: #0b0f19;
-  --card-border: rgba(255, 255, 255, 0.07);
-  --primary: #6366f1;
-  --primary-hover: #4f46e5;
-  --success: #10b981;
-  --warning: #f59e0b;
-  --danger: #ef4444;
-  --muted: #9ca3af;
-  --glass-bg: rgba(11, 15, 25, 0.72);
-  --glass-bg-hover: rgba(17, 22, 37, 0.88);
-  --glow-color: rgba(99, 102, 241, 0.18);
-  --grid-line: rgba(255, 255, 255, 0.035);
-  --spotlight-color: rgba(99, 102, 241, 0.14);
-  --selection-color: rgba(99, 102, 241, 0.2);
-  --nav-bg: rgba(3, 7, 18, 0.80);
-  --font-sans: "Inter", system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-  --font-mono: SFMono-Regular, Consolas, "Liberation Mono", Menlo, monospace;
+  --background:     #F4F2EC; /* Warm alabaster stone canvas */
+  --surface:        #FFFFFF; /* Crisp elevated cards, panels, inputs */
+  --surface-subtle: #EAE7DF; /* Recessed panels, sidebars, table headers */
+  --foreground:     #0F172A; /* Deep archival ink */
+  --muted:          #475569; /* Secondary readable slate */
+  --muted-subtle:   #64748B; /* Captions, metadata, placeholders */
+  --border:         #E0DDD3; /* Crisp 1px structural hairline */
+  --border-strong:  #C8C3B6; /* Interactive hover / focus border */
+
+  /* Single Institutional Brand Accent */
+  --primary:        #1D4ED8; /* Institutional Cobalt */
+  --primary-hover:  #1E40AF;
+  --primary-tint:   #EFF6FF; /* Subtle cobalt wash for active states */
+
+  /* Semantic Integrity Status Tokens */
+  --success:        #15803D; /* Verified / Secure */
+  --success-tint:   #F0FDF4;
+  --success-border: #BBF7D0;
+  --warning:        #B45309; /* Attention / Gaze Warning */
+  --warning-tint:   #FFFBEB;
+  --warning-border: #FDE68A;
+  --danger:         #B91C1C; /* Critical Violation / Disqualified */
+  --danger-tint:    #FEF2F2;
+  --danger-border:  #FECACA;
+
+  /* Raw dark viewport exception for live webcam & diagnostics streams */
+  --telemetry-bg:   #0F172A;
+  --telemetry-text: #E2E8F0;
 }
 
-/* Light overrides — only apply when .light class exists (set by ThemeContext) */
-.light {
-  --background: #eef2ff;
-  --foreground: #0d1117;
-  --card: #ffffff;
-  --card-border: rgba(13, 17, 23, 0.14);
-  --primary: #4338ca;
-  --primary-hover: #3730a3;
-  --muted: #374151;
-  --glass-bg: rgba(255, 255, 255, 0.90);
-  --glass-bg-hover: rgba(255, 255, 255, 0.98);
-  --glow-color: rgba(79, 70, 229, 0.12);
-  --grid-line: rgba(13, 17, 23, 0.06);
-  --spotlight-color: rgba(79, 70, 229, 0.08);
-  --selection-color: rgba(79, 70, 229, 0.14);
-  --nav-bg: rgba(238, 242, 255, 0.88);
-}
-
-/* Inject dark class on html immediately via inline script in layout to prevent flash */
 html {
-  /* Prevent any white flash — background matches dark default */
-  background-color: #030712;
-}
-
-html.light {
-  background-color: #f1f5ff;
+  background-color: #F4F2EC;
+  color: #0F172A;
+  color-scheme: light;
 }
 
 *, *::before, *::after {
@@ -78,473 +83,135 @@ body {
   background-color: var(--background);
   color: var(--foreground);
   font-family: var(--font-sans);
-  font-feature-settings: "cv02", "cv03", "cv04", "cv11";
-  transition: background-color 0.35s cubic-bezier(0.4, 0, 0.2, 1),
-              color 0.35s cubic-bezier(0.4, 0, 0.2, 1);
   overflow-x: hidden;
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
 }
 
+::selection {
+  background-color: #DBEAFE;
+  color: #1E3A8A;
+}
+
+/* Accessible focus ring across interactive controls */
+:where(a, button, input, select, textarea, [tabindex]):focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: 2px;
+}
+
+/* ============================================================
+   TYPOGRAPHY & NUMERIC PRECISION
+   ============================================================ */
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* ============================================================
+   ARCHITECTURAL BACKGROUND TEXTURES (Subtle light-only)
+   ============================================================ */
+.editorial-grid {
+  background-size: 32px 32px;
+  background-image:
+    linear-gradient(to right, rgba(17, 24, 39, 0.035) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(17, 24, 39, 0.035) 1px, transparent 1px);
+}
+
+.editorial-dots {
+  background-size: 20px 20px;
+  background-image: radial-gradient(rgba(17, 24, 39, 0.08) 1px, transparent 1px);
+}
+
+.hero-atmosphere {
+  background-color: #F4F2EC;
+  background-image:
+    radial-gradient(ellipse 68% 58% at 78% 28%, rgba(29, 78, 216, 0.13), transparent 70%),
+    radial-gradient(ellipse 52% 48% at 18% 82%, rgba(217, 119, 6, 0.09), transparent 72%),
+    linear-gradient(to right, rgba(15, 23, 42, 0.03) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(15, 23, 42, 0.03) 1px, transparent 1px);
+  background-size: 100% 100%, 100% 100%, 36px 36px, 36px 36px;
+}
+
 /* ============================================================
    EYE TOGGLE BUTTON — show/hide password
-   Browser <button> elements can produce a white background flash
-   on hover due to UA stylesheets. This class resets that and
-   provides theme-aware colour states.
    ============================================================ */
 .eye-toggle {
   display: flex;
   align-items: center;
   justify-content: center;
-  background: transparent !important;
+  background: transparent;
   border: none;
-  outline: none;
-  padding: 2px;
+  padding: 4px;
+  border-radius: 6px;
   cursor: pointer;
-  color: var(--muted);
-  transition: color 0.15s ease;
+  color: var(--muted-subtle);
+  transition: color 0.15s ease, background-color 0.15s ease;
   -webkit-appearance: none;
   appearance: none;
 }
 
 .eye-toggle:hover {
-  color: var(--primary);
-  background: transparent !important;
+  color: var(--foreground);
+  background-color: var(--surface-subtle);
 }
 
 .eye-toggle:focus-visible {
   color: var(--primary);
-  background: transparent !important;
-  box-shadow: none;
+  outline: 2px solid var(--primary);
+  outline-offset: 2px;
 }
 
 /* ============================================================
-   TYPOGRAPHY
+   TELEMETRY SCAN LINE (Inside camera viewports only)
    ============================================================ */
-
-/* Dark mode gradient headline */
-.text-reveal-gradient {
-  background: linear-gradient(135deg, #ffffff 0%, rgba(255,255,255,0.55) 100%);
-  -webkit-background-clip: text;
-  -webkit-text-fill-color: transparent;
-  background-clip: text;
+@keyframes scan-line {
+  0%   { transform: translateY(0%); opacity: 0; }
+  10%  { opacity: 0.75; }
+  90%  { opacity: 0.75; }
+  100% { transform: translateY(100%); opacity: 0; }
 }
 
-.light .text-reveal-gradient {
-  background: linear-gradient(135deg, #0d1117 0%, #3730a3 60%, #6366f1 100%);
-  -webkit-background-clip: text;
-  -webkit-text-fill-color: transparent;
-  background-clip: text;
-}
-
-/* ============================================================
-   GLASSMORPHISM
-   ============================================================ */
-.glass {
-  background: var(--glass-bg);
-  backdrop-filter: blur(20px) saturate(1.5);
-  -webkit-backdrop-filter: blur(20px) saturate(1.5);
-  border: 1px solid var(--card-border);
-}
-
-.glass-interactive {
-  background: var(--glass-bg);
-  backdrop-filter: blur(16px);
-  -webkit-backdrop-filter: blur(16px);
-  border: 1px solid var(--card-border);
-  transition: all 0.3s cubic-bezier(0.2, 0.8, 0.2, 1);
-}
-
-.glass-interactive:hover {
-  background: var(--glass-bg-hover);
-  border-color: rgba(99, 102, 241, 0.4);
-  transform: translateY(-3px);
-  box-shadow: 0 16px 48px -12px var(--glow-color), 0 0 0 1px rgba(99,102,241,0.08);
-}
-
-/* ============================================================
-   GLOW EFFECTS
-   ============================================================ */
-.glow-primary {
-  box-shadow: 0 0 60px -18px var(--glow-color);
-}
-
-.glow-primary-strong {
-  box-shadow: 0 0 80px -12px var(--glow-color), 0 0 120px -30px var(--glow-color);
-}
-
-.glow-danger {
-  box-shadow: 0 0 50px -12px rgba(239, 68, 68, 0.2);
-}
-
-.glow-emerald {
-  box-shadow: 0 0 40px -12px rgba(16, 185, 129, 0.18);
-}
-
-/* ============================================================
-   NAVIGATION BAR
-   ============================================================ */
-.nav-glass {
-  background: var(--nav-bg);
-  backdrop-filter: blur(24px) saturate(1.6);
-  -webkit-backdrop-filter: blur(24px) saturate(1.6);
-  border-bottom: 1px solid var(--card-border);
-}
-
-/* ============================================================
-   GRID BACKGROUND (Aceternity-style) with pointer spotlight
-   ============================================================ */
-.grid-bg-mesh {
-  position: relative;
-  background-size: 48px 48px;
-  background-image:
-    linear-gradient(to right, var(--grid-line) 1px, transparent 1px),
-    linear-gradient(to bottom, var(--grid-line) 1px, transparent 1px);
-}
-
-.grid-bg-mesh::before {
-  content: "";
+.scan-line {
   position: absolute;
   inset: 0;
-  background: radial-gradient(
-    700px circle at var(--mouse-x, 50%) var(--mouse-y, 50%),
-    var(--spotlight-color),
-    transparent 75%
-  );
-  pointer-events: none;
-  z-index: 0;
-  transition: background 0.1s ease;
-}
-
-/* ============================================================
-   AURORA BLOBS
-   ============================================================ */
-@keyframes aurora-float-1 {
-  0%   { transform: translate(0, 0) scale(1); }
-  25%  { transform: translate(40px, -60px) scale(1.12); }
-  50%  { transform: translate(-20px, 30px) scale(0.92); }
-  75%  { transform: translate(25px, -20px) scale(1.06); }
-  100% { transform: translate(0, 0) scale(1); }
-}
-
-@keyframes aurora-float-2 {
-  0%   { transform: translate(0, 0) scale(1); }
-  25%  { transform: translate(-50px, 40px) scale(0.88); }
-  50%  { transform: translate(30px, -50px) scale(1.14); }
-  75%  { transform: translate(-15px, 25px) scale(0.96); }
-  100% { transform: translate(0, 0) scale(1); }
-}
-
-@keyframes aurora-float-3 {
-  0%   { transform: translate(0, 0) scale(1) rotate(0deg); }
-  33%  { transform: translate(60px, 30px) scale(1.1) rotate(120deg); }
-  66%  { transform: translate(-40px, -40px) scale(0.9) rotate(240deg); }
-  100% { transform: translate(0, 0) scale(1) rotate(360deg); }
-}
-
-.aurora-blob-1 { animation: aurora-float-1 22s infinite ease-in-out; }
-.aurora-blob-2 { animation: aurora-float-2 28s infinite ease-in-out; }
-.aurora-blob-3 { animation: aurora-float-3 35s infinite ease-in-out; }
-
-/* ============================================================
-   BUTTONS
-   ============================================================ */
-@keyframes shimmer-sweep {
-  0%   { background-position: -250% center; }
-  100% { background-position: 250% center; }
-}
-
-.btn-shimmer {
   background: linear-gradient(
-    90deg,
-    var(--primary) 0%,
-    var(--primary) 35%,
-    rgba(255, 255, 255, 0.40) 50%,
-    var(--primary) 65%,
-    var(--primary) 100%
+    to bottom,
+    rgba(59, 130, 246, 0.75) 0px,
+    rgba(59, 130, 246, 0.2) 2px,
+    transparent 3px
   );
-  background-size: 250% 100%;
-  animation: shimmer-sweep 2.8s infinite linear;
-  position: relative;
+  animation: scan-line 3.2s infinite linear;
+  pointer-events: none;
+  will-change: transform, opacity;
 }
 
-.btn-shimmer:hover {
-  box-shadow: 0 0 32px rgba(99, 102, 241, 0.55), 0 4px 24px rgba(99, 102, 241, 0.25);
-}
-
-/* ============================================================
-   PRIMARY COLOUR UTILITY CLASSES
-   Tailwind v4 does NOT auto-generate bg-primary / text-primary /
-   border-primary for arbitrary CSS variables — we define them here.
-   ============================================================ */
-
-/* Solid primary fill — used for selected buttons, submit buttons */
-.btn-primary {
-  background-color: var(--primary);
-  color: #ffffff;
-  border: 1.5px solid var(--primary);
-  transition: all 0.2s ease;
-}
-.btn-primary:hover {
-  background-color: var(--primary-hover);
-  border-color: var(--primary-hover);
-  box-shadow: 0 8px 24px color-mix(in srgb, var(--primary) 35%, transparent);
-}
-
-/* Selected tab / pill state */
-.tab-selected {
-  background-color: var(--primary);
-  color: #ffffff;
-  border-color: var(--primary);
-  box-shadow: 0 4px 18px color-mix(in srgb, var(--primary) 30%, transparent);
-}
-
-/* Unselected tab / pill state */
-.tab-idle {
-  background-color: var(--card);
-  color: var(--foreground);
-  border-color: var(--card-border);
-}
-.tab-idle:hover {
-  border-color: color-mix(in srgb, var(--primary) 60%, transparent);
-  color: var(--primary);
-}
-
-/* Text coloured with primary var */
-.text-primary-var {
-  color: var(--primary);
-}
-
-/* Border coloured with primary var */
-.border-primary-var {
-  border-color: var(--primary);
-}
-
-/* Background tinted with primary (10% opacity) */
-.bg-primary-subtle {
-  background-color: color-mix(in srgb, var(--primary) 12%, transparent);
-  border-color: color-mix(in srgb, var(--primary) 30%, transparent);
-}
-
-/* Solid primary button — large CTA */
-.btn-solid-primary {
-  background: var(--primary);
-  color: #ffffff;
-  transition: all 0.2s ease;
-}
-.btn-solid-primary:hover {
-  background: var(--primary-hover);
-  box-shadow: 0 8px 24px color-mix(in srgb, var(--primary) 35%, transparent);
-}
-
-/* Outline button with guaranteed contrast in both themes */
-.btn-outline {
-  background: var(--card);
-  color: var(--foreground);
-  border: 1.5px solid var(--card-border);
-  transition: all 0.2s ease;
-}
-
-.btn-outline:hover {
-  border-color: var(--primary);
-  color: var(--primary);
-  background: rgba(99,102,241,0.05);
-}
-
-/* ============================================================
-   CARD STYLES
-   ============================================================ */
-.card-base {
-  background: var(--card);
-  border: 1px solid var(--card-border);
-  transition: all 0.25s ease;
-}
-
-/* Extra visible border in light mode */
-.light .card-base {
-  border-color: rgba(13,17,23,0.10);
-  box-shadow: 0 1px 4px rgba(13,17,23,0.06);
+@media (prefers-reduced-motion: reduce) {
+  .scan-line {
+    animation: none;
+    opacity: 0;
+  }
 }
 
 /* ============================================================
    SCROLLBAR
    ============================================================ */
-::-webkit-scrollbar { width: 5px; height: 5px; }
-::-webkit-scrollbar-track { background: transparent; }
-::-webkit-scrollbar-thumb { background: var(--card-border); border-radius: 99px; }
-::-webkit-scrollbar-thumb:hover { background: var(--muted); }
-
-/* ============================================================
-   SCANNING LINE ANIMATION (used in monitor feeds)
-   ============================================================ */
-@keyframes scan-line {
-  0%   { top: 0%; opacity: 1; }
-  90%  { opacity: 1; }
-  100% { top: 100%; opacity: 0; }
+html {
+  scrollbar-gutter: stable;
 }
 
-.scan-line {
-  position: absolute;
-  left: 0;
-  width: 100%;
-  height: 2px;
-  background: linear-gradient(to right, transparent, rgba(99,102,241,0.7), transparent);
-  box-shadow: 0 0 14px rgba(99,102,241,0.5);
-  animation: scan-line 3s infinite linear;
-  pointer-events: none;
-}
-
-/* ============================================================
-   BLINK / PULSE  ANIMATIONS
-   ============================================================ */
-@keyframes dot-blink {
-  0%, 100% { opacity: 1; }
-  50% { opacity: 0.3; }
-}
-
-.dot-blink { animation: dot-blink 1.2s ease-in-out infinite; }
-
-/* ============================================================
-   TERMINAL TEXT BLINK CURSOR
-   ============================================================ */
-@keyframes cursor-blink {
-  0%, 100% { opacity: 1; }
-  50% { opacity: 0; }
-}
-.terminal-cursor {
-  display: inline-block;
+::-webkit-scrollbar {
   width: 6px;
-  height: 12px;
-  background: currentColor;
-  animation: cursor-blink 1s step-end infinite;
-  vertical-align: middle;
-  margin-left: 2px;
+  height: 6px;
 }
 
-/* ============================================================
-   FEATURE CARD HOVER BORDER GLOW
-   ============================================================ */
-@keyframes border-glow-pulse {
-  0%, 100% { box-shadow: 0 0 0 0 rgba(99,102,241,0); }
-  50% { box-shadow: 0 0 20px 4px rgba(99,102,241,0.15); }
+::-webkit-scrollbar-track {
+  background: transparent;
 }
 
-.feature-card-hover:hover {
-  animation: border-glow-pulse 2s ease-in-out infinite;
+::-webkit-scrollbar-thumb {
+  background: var(--border-strong);
+  border-radius: 9999px;
 }
 
-/* ============================================================
-   LOGO — theme-aware gradient
-   ============================================================ */
-.logo-text {
-  background: linear-gradient(135deg, #ffffff 0%, #a5b4fc 100%);
-  -webkit-background-clip: text;
-  -webkit-text-fill-color: transparent;
-  background-clip: text;
-}
-
-.light .logo-text {
-  background: linear-gradient(135deg, #3730a3 0%, #6366f1 100%);
-  -webkit-background-clip: text;
-  -webkit-text-fill-color: transparent;
-  background-clip: text;
-}
-
-/* ============================================================
-   STEP HIGHLIGHT (ProctorPal Validates span)
-   ============================================================ */
-.steps-highlight {
-  color: #818cf8; /* indigo-400 — good on dark */
-}
-
-.light .steps-highlight {
-  color: #4338ca; /* indigo-700 — readable on light */
-}
-
-/* ============================================================
-   STEP GRAPHIC PANEL (right side of How it Works)
-   ============================================================ */
-.step-graphic-panel {
-  background: rgba(99, 102, 241, 0.05);
-  border: 1px solid rgba(99, 102, 241, 0.15);
-}
-
-.light .step-graphic-panel {
-  background: rgba(67, 56, 202, 0.07);
-  border: 1px solid rgba(67, 56, 202, 0.20);
-}
-
-/* ============================================================
-   STEP ICON WRAPPER
-   ============================================================ */
-.step-icon-wrapper {
-  background: rgba(99, 102, 241, 0.10);
-  border: 1px solid rgba(99, 102, 241, 0.20);
-}
-
-.light .step-icon-wrapper {
-  background: rgba(67, 56, 202, 0.12);
-  border: 1px solid rgba(67, 56, 202, 0.28);
-}
-
-/* ============================================================
-   TERMINAL (always dark bg)
-   ============================================================ */
-.terminal-dark {
-  background: #0d1117 !important;
-  color: #22c55e;
-}
-
-/* ============================================================
-   LIGHT MODE — comprehensive overrides
-   Every problematic Tailwind colour class is overridden here.
-   !important is needed because Tailwind v4 injects into @layer
-   utilities but plain CSS still beats @layer declarations, so
-   these WILL win in the cascade.
-   ============================================================ */
-
-/* Muted / neutral text — ensure readable on light bg */
-.light .text-neutral-100,
-.light .text-neutral-200 { color: #0d1117 !important; }
-.light .text-neutral-300 { color: #1f2937 !important; }
-.light .text-neutral-400 { color: #374151 !important; }
-.light .text-neutral-500 { color: #374151 !important; }
-.light .text-neutral-600 { color: #4b5563 !important; }
-
-/* Icon accent colours — keep vivid on white */
-.light .text-indigo-400  { color: #4338ca !important; }
-.light .text-indigo-300  { color: #4f46e5 !important; }
-.light .text-violet-400  { color: #6d28d9 !important; }
-.light .text-emerald-400 { color: #047857 !important; }
-.light .text-amber-400   { color: #b45309 !important; }
-.light .text-red-400     { color: #dc2626 !important; }
-
-/* Icon wrapper backgrounds — raise opacity so they're visible */
-.light .bg-indigo-500\/10  { background-color: rgba(79, 70, 229, 0.13) !important; }
-.light .bg-indigo-500\/5   { background-color: rgba(79, 70, 229, 0.08) !important; }
-.light .bg-indigo-600\/10  { background-color: rgba(79, 70, 229, 0.13) !important; }
-.light .bg-white\/5        { background-color: rgba(67, 56, 202, 0.06) !important; }
-.light .bg-white\/10       { background-color: rgba(67, 56, 202, 0.10) !important; }
-
-/* Borders — more visible on light bg */
-.light .border-white\/5    { border-color: rgba(13, 17, 23, 0.10) !important; }
-.light .border-white\/10   { border-color: rgba(13, 17, 23, 0.14) !important; }
-.light .border-indigo-500\/20 { border-color: rgba(79, 70, 229, 0.30) !important; }
-.light .border-indigo-500\/15 { border-color: rgba(79, 70, 229, 0.22) !important; }
-
-/* Hardcoded dark bg classes used in inner pages */
-.light .bg-neutral-950 { background-color: var(--background) !important; }
-.light .bg-neutral-900\/40,
-.light .bg-neutral-900\/60 { background-color: rgba(238, 242, 255, 0.80) !important; }
-
-/* glass class in light mode — solid white instead of dark blur */
-.light .glass {
-  background: rgba(255, 255, 255, 0.92) !important;
-  border-color: rgba(13, 17, 23, 0.12) !important;
-}
-
-/* Register/login page logo gradient — fix same broken dark: variant */
-.light .from-indigo-400.to-violet-400 {
-  --tw-gradient-from: #4338ca !important;
-  --tw-gradient-to: #6366f1 !important;
+::-webkit-scrollbar-thumb:hover {
+  background: var(--muted-subtle);
 }

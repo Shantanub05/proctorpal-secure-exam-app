@@ -1,0 +1,56 @@
+services:
+  postgres:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: proctorpal
+      POSTGRES_PASSWORD: proctorpal
+      POSTGRES_DB: proctorpal
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "proctorpal", "-d", "proctorpal"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+
+  migrate:
+    build:
+      context: .
+      dockerfile: backend/Dockerfile
+      target: migration
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgresql://proctorpal:proctorpal@postgres:5432/proctorpal
+
+  backend:
+    build:
+      context: .
+      dockerfile: backend/Dockerfile
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    env_file:
+      - path: ./backend/.env
+        required: false
+    environment:
+      DATABASE_URL: postgresql://proctorpal:proctorpal@postgres:5432/proctorpal
+      JWT_SECRET: ${JWT_SECRET:-local-docker-development-only}
+      APP_URL: ${APP_URL:-http://localhost:${FRONTEND_PORT:-3000}}
+      API_PUBLIC_URL: ${API_PUBLIC_URL:-${NEXT_PUBLIC_API_URL:-http://localhost:${BACKEND_PORT:-3001}}}
+      PORT: "3001"
+    ports:
+      - "127.0.0.1:${BACKEND_PORT:-3001}:3001"
+
+  frontend:
+    build:
+      context: .
+      dockerfile: frontend/Dockerfile
+      args:
+        NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL:-http://localhost:${BACKEND_PORT:-3001}}
+    ports:
+      - "127.0.0.1:${FRONTEND_PORT:-3000}:3000"
+
+volumes:
+  postgres-data:

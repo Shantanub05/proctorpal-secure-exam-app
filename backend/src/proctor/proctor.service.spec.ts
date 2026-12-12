@@ -2,9 +2,10 @@ import { Test, TestingModule } from '@nestjs/testing';
 import { ProctorService } from './proctor.service';
 import { PrismaService } from '../prisma/prisma.service';
 import { ConfigService } from '@nestjs/config';
+import { JwtService } from '@nestjs/jwt';
 import { NotFoundException, ForbiddenException } from '@nestjs/common';
-import { DetectFacesCommand, DetectLabelsCommand } from '@aws-sdk/client-rekognition';
-import { PutObjectCommand } from '@aws-sdk/client-s3';
+import { DetectFacesCommand, DetectLabelsCommand, RekognitionClient } from '@aws-sdk/client-rekognition';
+import { GetObjectCommand, PutObjectCommand, S3Client } from '@aws-sdk/client-s3';
 import { ProctorGateway } from './proctor.gateway';
 
 const mockSendRekognition = jest.fn();
@@ -47,6 +48,8 @@ jest.mock('@aws-sdk/s3-request-presigner', () => {
 describe('ProctorService', () => {
   let service: ProctorService;
   let prisma: PrismaService;
+  let gateway: ProctorGateway;
+  let jwtService: JwtService;
 
   const mockSession = {
     id: 'session-uuid',
@@ -70,6 +73,9 @@ describe('ProctorService', () => {
     violationLog: {
       create: jest.fn(),
     },
+    violationImage: {
+      findUnique: jest.fn(),
+    },
   };
 
   const mockConfigService = {
@@ -86,6 +92,7 @@ describe('ProctorService', () => {
     const module: TestingModule = await Test.createTestingModule({
       providers: [
         ProctorService,
+        JwtService,
         { provide: PrismaService, useValue: mockPrismaService },
         { provide: ConfigService, useValue: mockConfigService },
         { provide: ProctorGateway, useValue: mockProctorGateway },
@@ -94,6 +101,8 @@ describe('ProctorService', () => {
 
     service = module.get<ProctorService>(ProctorService);
     prisma = module.get<PrismaService>(PrismaService);
+    gateway = module.get<ProctorGateway>(ProctorGateway);
+    jwtService = module.get<JwtService>(JwtService);
   });
 
   afterEach(() => {
@@ -104,6 +113,105 @@ describe('ProctorService', () => {
 
   it('should be defined', () => {
     expect(service).toBeDefined();
+  });
+
+  it('keeps the existing AWS region, keys, and bucket for Amazon S3', async () => {
+    expect(S3Client).toHaveBeenLastCalledWith({
+      endpoint: undefined,
+      region: 'us-east-1',
+      credentials: { accessKeyId: 'key', secretAccessKey: 'secret' },
+    });
+
+    await service.generatePresignedUrl('existing-evidence.png');
+
+    expect(GetObjectCommand).toHaveBeenLastCalledWith({
+      Bucket: 'test-bucket',
+      Key: 'existing-evidence.png',
+    });
+  });
+
+  it('uses R2 for evidence while keeping the AWS configuration for Rekognition', async () => {
+    const r2 = new ProctorService(prisma, new ConfigService({
+      AWS_REGION: 'ap-south-1',
+      AWS_ACCESS_KEY_ID: 'aws-key',
+      AWS_SECRET_ACCESS_KEY: 'aws-secret',
+      AWS_S3_BUCKET_NAME: 'legacy-bucket',
+      S3_ENDPOINT: 'https://account.r2.cloudflarestorage.com',
+      S3_BUCKET_NAME: 'r2-bucket',
+      S3_ACCESS_KEY_ID: 'r2-key',
+      S3_SECRET_ACCESS_KEY: 'r2-secret',
+    }), gateway, jwtService);
+
+    expect(RekognitionClient).toHaveBeenLastCalledWith({
+      region: 'ap-south-1',
+      credentials: { accessKeyId: 'aws-key', secretAccessKey: 'aws-secret' },
+    });
+    expect(S3Client).toHaveBeenLastCalledWith({
+      endpoint: 'https://account.r2.cloudflarestorage.com',
+      region: 'auto',
+      credentials: { accessKeyId: 'r2-key', secretAccessKey: 'r2-secret' },
+    });
+
+    await r2.generatePresignedUrl('existing-evidence.png');
+
+    expect(GetObjectCommand).toHaveBeenLastCalledWith({
+      Bucket: 'r2-bucket',
+      Key: 'existing-evidence.png',
+    });
+  });
+
+  it('does not fall back to AWS credentials for a custom storage endpoint', () => {
+    const config = new ConfigService({
+      AWS_ACCESS_KEY_ID: 'aws-key',
+      AWS_SECRET_ACCESS_KEY: 'aws-secret',
+      S3_ENDPOINT: 'https://account.r2.cloudflarestorage.com',
+      S3_ACCESS_KEY_ID: 'r2-key',
+    });
+
+    expect(() => new ProctorService(prisma, config, gateway, jwtService)).toThrow(
+      'Configure both S3_ACCESS_KEY_ID and S3_SECRET_ACCESS_KEY',
+    );
+  });
+
+  it('stores evidence bytes in PostgreSQL and signs a link scoped to that image', async () => {
+    const postgres = new ProctorService(prisma, new ConfigService({
+      EVIDENCE_STORAGE: 'postgres',
+      API_PUBLIC_URL: 'https://api.example.test',
+      JWT_SECRET: 'test-authentication-secret',
+    }), gateway, jwtService);
+    const image = Buffer.from([0xff, 0xd8, 0xff, 0xd9]);
+    mockPrismaService.examSession.findUnique.mockResolvedValueOnce(mockSession);
+    mockPrismaService.violationLog.create.mockResolvedValueOnce({ id: 'log-uuid' });
+    mockSendRekognition
+      .mockResolvedValueOnce({ FaceDetails: [] })
+      .mockResolvedValueOnce({ Labels: [] });
+
+    const result = await postgres.analyzeFrame('session-uuid', image.toString('base64'), 'candidate-uuid');
+    if (result.status !== 'FLAGGED' || !('imageUrl' in result)) throw new Error('Expected an evidence link');
+
+    const url = new URL(result.imageUrl);
+    const id = url.pathname.split('/').pop()!;
+    const token = url.searchParams.get('token');
+    expect(url.origin).toBe('https://api.example.test');
+    expect(mockSendS3).not.toHaveBeenCalled();
+    expect(mockPrismaService.violationLog.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({
+        imageUrl: `postgres:${id}`,
+        evidence: { create: { id, contentType: 'image/jpeg', bytes: new Uint8Array(image) } },
+      }),
+    });
+
+    mockPrismaService.violationImage.findUnique.mockResolvedValueOnce({
+      contentType: 'image/jpeg',
+      bytes: image,
+    });
+    await expect(postgres.getStoredEvidence(id, token)).resolves.toEqual({
+      contentType: 'image/jpeg',
+      bytes: image,
+    });
+    await expect(postgres.getStoredEvidence('another-image', token)).rejects.toThrow(NotFoundException);
+    await expect(jwtService.verifyAsync(token!, { secret: 'test-authentication-secret' })).rejects.toThrow();
+    expect(mockPrismaService.violationImage.findUnique).toHaveBeenCalledTimes(1);
   });
 
   describe('analyzeFrame', () => {

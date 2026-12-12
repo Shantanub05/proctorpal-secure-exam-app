@@ -81,6 +81,15 @@ model ViolationLog {
   session     ExamSession @relation(fields: [sessionId], references: [id], onDelete: Cascade)
   timestamp   DateTime    @default(now())
   reason      String      // e.g. "Mobile Phone Detected", "Multiple People Detected"
-  imageUrl    String      // S3 public URL of the flagged frame
+  imageUrl    String      // Object key, PostgreSQL image reference, or legacy URL
+  evidence    ViolationImage?
   details     Json?       // Raw Rekognition response details
+}
+
+model ViolationImage {
+  id             String       @id
+  violationLogId String       @unique
+  violationLog   ViolationLog @relation(fields: [violationLogId], references: [id], onDelete: Cascade)
+  contentType    String
+  bytes          Bytes
 }
