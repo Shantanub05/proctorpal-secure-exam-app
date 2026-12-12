@@ -3,12 +3,13 @@
 import { useEffect, useRef, useState, type MouseEvent, type PointerEvent } from 'react';
 import Image from 'next/image';
 import Link from 'next/link';
-import { ArrowRight, ChevronLeft, ChevronRight, Maximize2, Pause, Play, X } from 'lucide-react';
+import { ArrowRight, ChevronLeft, ChevronRight, Maximize2, X } from 'lucide-react';
 import { useSafeReducedMotion } from './MotionPrimitives';
 import styles from './FeatureShowcase.module.css';
 
 const ROTATION_DELAY_MS = 5_000;
 const MIN_SWIPE_DISTANCE = 48;
+const SLIDE_POSITIONS = ['current', 'next', 'previous'] as const;
 
 const FEATURES = [
   {
@@ -43,7 +44,6 @@ const FEATURES = [
 
 export function FeatureShowcase() {
   const [selectedIndex, setSelectedIndex] = useState(0);
-  const [autoplay, setAutoplay] = useState<boolean | null>(null);
   const [inView, setInView] = useState(true);
   const [touching, setTouching] = useState(false);
   const [expanded, setExpanded] = useState(false);
@@ -53,8 +53,7 @@ export function FeatureShowcase() {
   const suppressPreviewClick = useRef(false);
   const prefersReducedMotion = useSafeReducedMotion();
   const feature = FEATURES[selectedIndex];
-  const autoplayEnabled = autoplay ?? !prefersReducedMotion;
-  const rotating = autoplayEnabled && inView && !touching && !expanded;
+  const rotating = !prefersReducedMotion && inView && !touching && !expanded;
 
   const move = (direction: number) => {
     setSelectedIndex((index) => (index + direction + FEATURES.length) % FEATURES.length);
@@ -138,14 +137,23 @@ export function FeatureShowcase() {
                     {item.title}
                     <ChevronRight className={`h-4 w-4 shrink-0 transition-transform motion-reduce:transition-none ${selected ? 'rotate-90 text-primary' : 'text-muted-subtle'}`} aria-hidden="true" />
                   </button>
-                  <div id={`feature-details-${index}`} hidden={!selected} className="px-4 pb-4">
-                    <p className="text-sm leading-relaxed text-slate-600">{item.description}</p>
-                    {'demo' in item && (
-                      <Link href="/demo" className="mt-3 inline-flex items-center gap-1.5 text-sm font-semibold text-blue-700 hover:underline">
-                        Try the live demo
-                        <ArrowRight className="h-4 w-4" aria-hidden="true" />
-                      </Link>
-                    )}
+                  <div
+                    id={`feature-details-${index}`}
+                    className={styles.details}
+                    data-expanded={selected}
+                    inert={!selected}
+                  >
+                    <div className="min-h-0 overflow-hidden">
+                      <div className="px-4 pb-4">
+                        <p className="text-sm leading-relaxed text-slate-600">{item.description}</p>
+                        {'demo' in item && (
+                          <Link href="/demo" className="mt-3 inline-flex items-center gap-1.5 text-sm font-semibold text-blue-700 hover:underline">
+                            Try the live demo
+                            <ArrowRight className="h-4 w-4" aria-hidden="true" />
+                          </Link>
+                        )}
+                      </div>
+                    </div>
                   </div>
                 </li>
               );
@@ -170,15 +178,21 @@ export function FeatureShowcase() {
                   onClick={openPreview}
                   className={styles.display}
                 >
-                  <Image
-                    key={feature.image}
-                    src={feature.image}
-                    alt={feature.alt}
-                    width={feature.width}
-                    height={feature.height}
-                    unoptimized
-                    className={feature.fit === 'contain' ? styles.containedImage : styles.croppedImage}
-                  />
+                  {FEATURES.map((item, index) => (
+                    <Image
+                      key={item.image}
+                      src={item.image}
+                      alt={item.alt}
+                      width={item.width}
+                      height={item.height}
+                      loading="eager"
+                      unoptimized
+                      draggable={false}
+                      aria-hidden={index !== selectedIndex}
+                      data-position={SLIDE_POSITIONS[(index - selectedIndex + FEATURES.length) % FEATURES.length]}
+                      className={`${styles.slide} ${item.fit === 'contain' ? styles.containedImage : styles.croppedImage}`}
+                    />
+                  ))}
                   <span aria-hidden="true" className={styles.notch} />
                   <span aria-hidden="true" className={styles.expand}>
                     <Maximize2 className="h-4 w-4" />
@@ -191,14 +205,6 @@ export function FeatureShowcase() {
           </div>
 
           <div className="mt-4 flex items-center justify-center gap-3" role="group" aria-label="Feature previews">
-            <button
-              type="button"
-              className={styles.arrow}
-              onClick={() => setAutoplay(!autoplayEnabled)}
-              aria-label={autoplayEnabled ? 'Pause slideshow' : 'Play slideshow'}
-            >
-              {autoplayEnabled ? <Pause className="h-4 w-4" aria-hidden="true" /> : <Play className="h-4 w-4" aria-hidden="true" />}
-            </button>
             <button type="button" className={styles.arrow} onClick={() => move(-1)} aria-label="Previous feature">
               <ChevronLeft className="h-5 w-5" aria-hidden="true" />
             </button>

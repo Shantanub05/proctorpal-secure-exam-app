@@ -777,8 +777,6 @@ export default function HomePage() {
           </div>
         </section>
 
-        <FeatureShowcase />
-
         {/* ══════════ DARK CONTRAST BAND: WHAT WE DETECT ══════════ */}
         <section className="bg-[#0B1120] text-white border-b border-slate-800 py-16 sm:py-20">
           <div className="max-w-7xl mx-auto px-4 sm:px-6">
@@ -875,6 +873,8 @@ export default function HomePage() {
             </StaggerGroup>
           </div>
         </section>
+
+        <FeatureShowcase />
 
         {/* ══════════ FOR EDUCATORS & STUDENTS ══════════ */}
         <section className="bg-[#ECE9DF]/70 py-16 sm:py-20 border-b border-border">
