@@ -38,9 +38,7 @@ import {
 } from '../components/MotionPrimitives';
 
 const MAX_DEMO_SCANS = 15;
-const GUIDE_DURATION_SECONDS = 180;
-const EXPLORATION_DURATION_SECONDS = 60;
-const MAX_GUIDED_SCAN_ATTEMPTS = 2;
+const DEMO_DURATION_SECONDS = 60;
 const SCAN_INTERVAL_MS = 3_150;
 const CAMERA_CHECK_MS = 250;
 const TRIAL_START_TIMEOUT_MS = 15_000;
@@ -48,48 +46,22 @@ const API_URL = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:3001';
 
 const DEMO_GUIDE = [
   {
-    kind: 'scan',
     title: 'Cover the camera',
-    instructions: 'Cover the lens and select Scan now. Keep it covered until the result appears, then uncover it.',
-    detected: 'No face was detected. Uncover the camera before the next check.',
-    missed: 'The scan still found a face. Try covering the entire lens.',
-    matches: (result: DemoProctorResult) => result.details.faceCount === 0,
+    instructions: 'Cover the lens through the next scan, then uncover it.',
   },
   {
-    kind: 'scan',
     title: 'Show a phone',
-    instructions: 'Hold a phone beside your face and select Scan now. Keep it in view until the result appears, then put it down.',
-    detected: 'A phone was detected. Put it down before the next check.',
-    missed: 'The scan didn’t flag a phone. Try holding it closer to the camera in good light.',
-    matches: (result: DemoProctorResult) => result.violations.some((violation) => /\bphone\b|\btelephone\b/i.test(violation)),
+    instructions: 'Hold a phone beside your face through a scan.',
   },
   {
-    kind: 'browser',
     title: 'Exit fullscreen',
-    instructions: 'Press Esc or use your browser’s fullscreen control. Acknowledge the warning when it appears.',
-    detected: 'Fullscreen exit was recorded.',
-    event: 'Fullscreen Exited',
+    instructions: 'Press Esc, then select Continue Demo to return to fullscreen.',
   },
   {
-    kind: 'browser',
     title: 'Switch tabs',
-    instructions: 'Switch to another tab and return to this one. Acknowledge the warning when it appears.',
-    detected: 'The tab switch was recorded.',
-    event: 'Exam Tab Hidden',
+    instructions: 'Open another tab and return here to see the warning.',
   },
 ] as const;
-
-const INITIAL_LIVE_GUIDE = {
-  index: 0,
-  attempts: 0,
-  status: 'ready',
-} satisfies LiveGuideProgress;
-
-interface LiveGuideProgress {
-  index: number;
-  attempts: number;
-  status: 'ready' | 'checking' | 'detected' | 'missed';
-}
 
 const BROWSER_WARNINGS = {
   'Exam Tab Hidden': {
@@ -241,8 +213,6 @@ export default function DemoPage() {
   const webcamRef = useRef<Webcam>(null);
   const cameraPausedRef = useRef(false);
   const warningDialogRef = useRef<HTMLDialogElement>(null);
-  const guidedScanRequested = useRef(false);
-  const exploring = useRef(false);
 
   const [currentQuestion, setCurrentQuestion] = useState(0);
   const [selectedAnswers, setSelectedAnswers] = useState<
@@ -250,8 +220,6 @@ export default function DemoPage() {
   >({});
   const [guideIndex, setGuideIndex] = useState(0);
   const [baselineImage, setBaselineImage] = useState<string | null>(null);
-  const [liveGuide, setLiveGuide] = useState<LiveGuideProgress>(INITIAL_LIVE_GUIDE);
-  const [explorationStartedAt, setExplorationStartedAt] = useState<number | null>(null);
   const [examFinished, setExamFinished] = useState(false);
   const [cameraPaused, setCameraPaused] = useState(false);
   const [browserWarnings, setBrowserWarnings] = useState<BrowserWarning[]>([]);
@@ -269,9 +237,7 @@ export default function DemoPage() {
     null,
   );
   const [sessionDuration, setSessionDuration] = useState(0);
-  const timeRemaining = Math.max(0, explorationStartedAt === null
-    ? GUIDE_DURATION_SECONDS - sessionDuration
-    : EXPLORATION_DURATION_SECONDS - (sessionDuration - explorationStartedAt));
+  const [timeRemaining, setTimeRemaining] = useState(DEMO_DURATION_SECONDS);
   const [scanCount, setScanCount] = useState(0);
   const [journal, setJournal] = useState<JournalEntry[]>([]);
   const [flaggedFrames, setFlaggedFrames] = useState<FlaggedFrame[]>([]);
@@ -372,6 +338,11 @@ export default function DemoPage() {
     }
   };
 
+  const continueDemo = () => {
+    dismissBrowserWarning();
+    void enterFullscreen();
+  };
+
   // Check existing camera permission state asynchronously (never auto-advances to Step 2)
   useEffect(() => {
     if (typeof navigator === 'undefined' || !navigator.permissions) return;
@@ -431,6 +402,7 @@ export default function DemoPage() {
     if (step !== 3 || examFinished) return;
     const timerId = setInterval(() => {
       setSessionDuration((prev) => prev + 1);
+      if (!cameraPausedRef.current) setTimeRemaining((seconds) => Math.max(0, seconds - 1));
     }, 1000);
     return () => clearInterval(timerId);
   }, [step, examFinished]);
@@ -454,12 +426,6 @@ export default function DemoPage() {
       setJournal((prev) => [...prev, { time: formatTimeNow(), type, details }]);
       if (type !== 'Window Focus Lost') {
         setBrowserWarnings((warnings) => warnings.includes(type) ? warnings : [...warnings, type]);
-        setLiveGuide((progress) => {
-          const check = DEMO_GUIDE[progress.index];
-          return check?.kind === 'browser' && check.event === type
-            ? { ...progress, status: 'detected' }
-            : progress;
-        });
       }
     };
 
@@ -503,16 +469,14 @@ export default function DemoPage() {
   }, [step, examFinished, addLog]);
 
   useEffect(() => {
-    if (step !== 3 || examFinished || timeRemaining > 0) return;
+    if (step !== 3 || examFinished || cameraPaused || timeRemaining > 0) return;
     const timeoutId = setTimeout(() => {
-      const message = explorationStartedAt === null
-        ? 'The guided walkthrough reached its time limit.'
-        : 'The live trial reached its time limit.';
-      setTrialOutcome({ message, complete: false });
+      if (cameraPausedRef.current || finishedRef.current) return;
+      setTrialOutcome({ message: 'The live trial reached its time limit.', complete: false });
       handleFinishExam();
     }, 0);
     return () => clearTimeout(timeoutId);
-  }, [timeRemaining, explorationStartedAt, step, examFinished, handleFinishExam]);
+  }, [timeRemaining, cameraPaused, step, examFinished, handleFinishExam]);
 
   useEffect(() => {
     if (step !== 3 || examFinished) return;
@@ -527,15 +491,23 @@ export default function DemoPage() {
       controller.abort();
       clearTimeout(nextScan);
       clearTimeout(expiry);
-      setLiveResults(null);
-      setTrialOutcome({ message, complete });
-      handleFinishExam();
+      // A scan that was already sent may finish after the visitor switches the camera off.
+      const showReport = () => {
+        if (finishedRef.current) return;
+        if (cameraPausedRef.current) {
+          nextScan = setTimeout(showReport, CAMERA_CHECK_MS);
+          return;
+        }
+        setLiveResults(null);
+        setTrialOutcome({ message, complete });
+        handleFinishExam();
+      };
+      showReport();
     };
 
     const scan = async () => {
       if (controller.signal.aborted || finishedRef.current) return;
-      const guiding = !exploring.current;
-      if (cameraPausedRef.current || (guiding && (!guidedScanRequested.current || document.hidden))) {
+      if (cameraPausedRef.current) {
         nextScan = setTimeout(scan, CAMERA_CHECK_MS);
         return;
       }
@@ -568,9 +540,7 @@ export default function DemoPage() {
           addLog('Live AWS Rekognition trial started.', 'info');
         }
 
-        const image = cameraPausedRef.current || (guiding && document.hidden)
-          ? null
-          : webcamRef.current?.getScreenshot();
+        const image = cameraPausedRef.current ? null : webcamRef.current?.getScreenshot();
         if (!image) {
           nextScan = setTimeout(scan, CAMERA_CHECK_MS);
           return;
@@ -595,18 +565,6 @@ export default function DemoPage() {
         }
 
         scans += 1;
-        if (guiding) {
-          guidedScanRequested.current = false;
-          setLiveGuide((progress) => {
-            const check = DEMO_GUIDE[progress.index];
-            if (check?.kind !== 'scan') return progress;
-            return {
-              ...progress,
-              attempts: progress.attempts + 1,
-              status: check.matches(result) ? 'detected' : 'missed',
-            };
-          });
-        }
         setScanCount(scans);
         setLiveResults(result);
         setTrialMessage(`Live scan ${scans} of ${MAX_DEMO_SCANS} completed.`);
@@ -670,6 +628,7 @@ export default function DemoPage() {
   };
 
   const captureBaseline = () => {
+    if (cameraPausedRef.current) return;
     const image = webcamRef.current?.getScreenshot();
     if (!image || (webcamRef.current?.video?.readyState ?? 0) < HTMLMediaElement.HAVE_CURRENT_DATA) {
       setError('Wait for the camera preview before continuing.');
@@ -682,28 +641,13 @@ export default function DemoPage() {
   };
 
   const startDemo = () => {
-    if (!baselineImage) return;
+    if (!baselineImage || cameraPausedRef.current) return;
 
     setError('');
     finishedRef.current = false;
     setBaselineImage(null);
     void enterFullscreen();
     setStep(3);
-  };
-
-  const requestGuidedScan = () => {
-    if (cameraPausedRef.current || guidedScanRequested.current) return;
-    guidedScanRequested.current = true;
-    setLiveGuide((progress) => ({ ...progress, status: 'checking' }));
-  };
-
-  const advanceLiveGuide = () => {
-    const index = liveGuide.index + 1;
-    setLiveGuide({ ...INITIAL_LIVE_GUIDE, index });
-    if (index === DEMO_GUIDE.length) {
-      exploring.current = true;
-      setExplorationStartedAt(sessionDuration);
-    }
   };
 
   const handleAnswer = (optionLetter: string) => {
@@ -722,29 +666,7 @@ export default function DemoPage() {
     return Math.max(0, 100 - journal.length * penaltyPerViolation);
   };
 
-  const handleTurnOffCamera = useCallback(() => {
-    finishedRef.current = true;
-    stopCameraStream();
-    exitDemoFullscreen();
-    setFullscreenMessage('');
-    setLiveConnected(false);
-    setTrialMessage('');
-    setExamFinished(false);
-    setGuideIndex(0);
-    setBaselineImage(null);
-    setShowCameraStep(false);
-    setSessionDuration(0);
-    setScanCount(0);
-    setJournal([]);
-    setFlaggedFrames([]);
-    setTrialOutcome(null);
-    setLiveResults(null);
-    setError('');
-    setStep(1);
-    addLog('Camera turned off by user. Returned to consent step.', 'info');
-  }, [addLog, stopCameraStream]);
-
-  const toggleLiveCamera = () => {
+  const toggleCamera = () => {
     const paused = !cameraPausedRef.current;
     cameraPausedRef.current = paused;
     setCameraPaused(paused);
@@ -753,14 +675,15 @@ export default function DemoPage() {
     if (paused) {
       stopCameraStream();
       setLiveResults(null);
+      if (step !== 3) return;
       addLog('Camera Turned Off', 'alert');
       setJournal((prev) => [...prev, {
         time: formatTimeNow(),
         type: 'Camera Turned Off',
         details: 'The webcam was turned off during the demo. Webcam scans paused.',
       }]);
-    } else {
-      setTrialMessage(exploring.current || guidedScanRequested.current ? 'Waiting for the camera to resume…' : '');
+    } else if (step === 3) {
+      setTrialMessage('Waiting for the camera to resume…');
       addLog('Camera turned back on.', 'info');
     }
   };
@@ -778,10 +701,6 @@ export default function DemoPage() {
     setDemoConsented(false);
     setGuideIndex(0);
     setBaselineImage(null);
-    setLiveGuide(INITIAL_LIVE_GUIDE);
-    setExplorationStartedAt(null);
-    guidedScanRequested.current = false;
-    exploring.current = false;
     cameraPausedRef.current = false;
     setCameraPaused(false);
     setBrowserWarnings([]);
@@ -800,6 +719,7 @@ export default function DemoPage() {
     setFlaggedFrames([]);
     setTrialOutcome(null);
     setSessionDuration(0);
+    setTimeRemaining(DEMO_DURATION_SECONDS);
     setScanCount(0);
     setLiveResults(null);
     setExamFinished(false);
@@ -843,15 +763,8 @@ export default function DemoPage() {
 
   const isFlagged = liveResults?.status === 'FLAGGED';
   const guideStep = DEMO_GUIDE[guideIndex];
-  const liveCheck = DEMO_GUIDE[liveGuide.index];
-  const guidedScanAvailable = liveCheck?.kind === 'scan' && (
-    liveGuide.status === 'ready' || (liveGuide.status === 'missed' && liveGuide.attempts < MAX_GUIDED_SCAN_ATTEMPTS)
-  );
-  const fullscreenUnavailable = liveCheck?.kind === 'browser' && liveCheck.event === 'Fullscreen Exited'
-    && !isFullscreen && Boolean(fullscreenMessage);
-  const canAdvanceLiveGuide = liveGuide.status === 'detected' || liveGuide.status === 'missed' || fullscreenUnavailable;
   const violationsList = liveResults?.violations || [];
-  const recentAlerts = [...new Set(journal.map((entry) => entry.type).reverse())].slice(0, 4);
+  const latestAlert = journal.at(-1)?.type;
   const faceMissingAlert = violationsList.some((v) =>
     v.includes('Not Detected'),
   );
@@ -1083,26 +996,32 @@ export default function DemoPage() {
               <div className="grid items-start gap-5 md:grid-cols-[minmax(0,1.25fr)_minmax(0,1fr)]">
                 <div>
                   <div className="relative aspect-[4/3] w-full overflow-hidden rounded-xl border border-border-strong bg-telemetry-bg">
-                    <Webcam
-                      audio={false}
-                      ref={webcamRef}
-                      screenshotFormat="image/jpeg"
-                      screenshotQuality={0.7}
-                      onUserMediaError={() => setError('Unable to start the camera. Check your camera permissions.')}
-                      className="h-full w-full object-cover"
-                      videoConstraints={{ width: 480, height: 360, facingMode: 'user' }}
-                    />
-                    {baselineImage ? (
-                      <Image src={baselineImage} alt="Captured baseline photo" fill unoptimized className="object-cover" />
+                    {cameraPaused ? (
+                      <div className="absolute inset-0 grid place-content-center text-sm font-semibold text-white">Camera off</div>
                     ) : (
-                      <div aria-hidden="true" className="pointer-events-none absolute inset-0 flex items-center justify-center">
-                        <div className="h-[67%] w-[40%] rounded-[50%] border-2 border-dashed border-blue-400 shadow-[0_0_0_100vw_rgba(15,23,42,0.55)]" />
-                      </div>
+                      <>
+                        <Webcam
+                          audio={false}
+                          ref={webcamRef}
+                          screenshotFormat="image/jpeg"
+                          screenshotQuality={0.7}
+                          onUserMediaError={() => setError('Unable to start the camera. Check your camera permissions.')}
+                          className="h-full w-full object-cover"
+                          videoConstraints={{ width: 480, height: 360, facingMode: 'user' }}
+                        />
+                        {baselineImage ? (
+                          <Image src={baselineImage} alt="Captured baseline photo" fill unoptimized className="object-cover" />
+                        ) : (
+                          <div aria-hidden="true" className="pointer-events-none absolute inset-0 flex items-center justify-center">
+                            <div className="h-[67%] w-[40%] rounded-[50%] border-2 border-dashed border-blue-400 shadow-[0_0_0_100vw_rgba(15,23,42,0.55)]" />
+                          </div>
+                        )}
+                      </>
                     )}
                   </div>
-                  <TactileButton variant="secondary" size="md" onClick={handleTurnOffCamera} className="mt-3 w-full">
-                    <CameraOff className="h-4 w-4" />
-                    Turn Off Camera
+                  <TactileButton variant="secondary" size="md" onClick={toggleCamera} className="mt-3 w-full">
+                    {cameraPaused ? <Camera className="h-4 w-4" /> : <CameraOff className="h-4 w-4" />}
+                    {cameraPaused ? 'Turn On Camera' : 'Turn Off Camera'}
                   </TactileButton>
                 </div>
                 <section aria-label="Demo setup guide" className="rounded-xl border border-border bg-surface-subtle p-4 sm:p-5">
@@ -1113,7 +1032,7 @@ export default function DemoPage() {
                     </h2>
                     <p className="mt-1 text-sm leading-relaxed text-muted">
                       {guideStep?.instructions ?? (baselineImage
-                        ? 'Your photo stays in this tab. The live demo opens fullscreen and guides you through the four checks.'
+                        ? 'Your photo stays in this tab. The live demo opens fullscreen and scans automatically.'
                         : 'Look straight at the camera and capture a clear photo before starting.')}
                     </p>
                   </div>
@@ -1135,13 +1054,13 @@ export default function DemoPage() {
                         <TactileButton variant="secondary" size="md" onClick={() => setBaselineImage(null)}>
                           Retake photo
                         </TactileButton>
-                        <TactileButton variant="primary" size="md" onClick={startDemo}>
+                        <TactileButton variant="primary" size="md" onClick={startDemo} disabled={cameraPaused}>
                           <Play className="h-4 w-4" />
                           Start Live Demo
                         </TactileButton>
                       </>
                     ) : (
-                      <TactileButton variant="primary" size="md" onClick={captureBaseline}>
+                      <TactileButton variant="primary" size="md" onClick={captureBaseline} disabled={cameraPaused}>
                         <Camera className="h-4 w-4" />
                         Capture baseline
                       </TactileButton>
@@ -1167,42 +1086,16 @@ export default function DemoPage() {
               aria-label="Live demo guide"
               className="self-start rounded-xl border border-primary/25 bg-surface p-4 sm:p-5 lg:col-span-7 lg:col-start-6 lg:row-start-1"
             >
-              <div aria-live="polite" aria-atomic="true">
-                {liveCheck && <p className="mb-1 text-xs font-semibold text-primary">Check {liveGuide.index + 1} of {DEMO_GUIDE.length}</p>}
-                <h2 className="text-base font-bold text-foreground">{liveCheck?.title ?? 'Explore on your own'}</h2>
-                <p className="mt-1 text-sm leading-relaxed text-muted">
-                  {fullscreenUnavailable
-                    ? 'Fullscreen couldn’t start. Try Enter Fullscreen or continue to the tab-switch check.'
-                    : liveCheck?.instructions ?? `Try any check again or answer the sample questions. The report opens after ${MAX_DEMO_SCANS} total scans.`}
-                </p>
-                {liveGuide.status === 'checking' && <p className="mt-2 text-sm font-semibold text-primary">Waiting for the scan result…</p>}
-                {liveGuide.status === 'detected' && <p className="mt-2 text-sm font-semibold text-success">{liveCheck?.detected}</p>}
-                {liveGuide.status === 'missed' && liveCheck?.kind === 'scan' && (
-                  <p className="mt-2 text-sm font-semibold text-muted">
-                    {guidedScanAvailable ? liveCheck.missed : 'This check didn’t trigger an alert. You can try it again while exploring.'}
-                  </p>
-                )}
-              </div>
-              {liveCheck && (
-                <div className="mt-3 flex flex-wrap gap-2">
-                  {guidedScanAvailable && (
-                    <TactileButton
-                      variant="primary"
-                      size="sm"
-                      disabled={cameraPaused}
-                      onClick={requestGuidedScan}
-                    >
-                      {liveGuide.attempts ? 'Try another scan' : 'Scan now'}
-                    </TactileButton>
-                  )}
-                  {canAdvanceLiveGuide && (
-                    <TactileButton variant={guidedScanAvailable ? 'secondary' : 'primary'} size="sm" onClick={advanceLiveGuide}>
-                      {liveGuide.index === DEMO_GUIDE.length - 1 ? 'Start exploring' : 'Next check'}
-                      <ArrowRight className="h-4 w-4" />
-                    </TactileButton>
-                  )}
-                </div>
-              )}
+              <h2 className="text-base font-bold text-foreground">Try these checks</h2>
+              <p className="mt-1 text-sm text-muted">Try any tip while the camera scans automatically. The report opens after {MAX_DEMO_SCANS} scans.</p>
+              <dl className="mt-3 grid gap-x-4 gap-y-2 text-xs leading-relaxed sm:grid-cols-2">
+                {DEMO_GUIDE.map(({ title, instructions }) => (
+                  <div key={title}>
+                    <dt className="font-semibold text-foreground">{title}</dt>
+                    <dd className="text-muted">{instructions}</dd>
+                  </div>
+                ))}
+              </dl>
             </section>
             {/* Left Column: Camera Viewport + Diagnostics Log */}
             <div className="flex flex-col gap-4 lg:col-span-5 lg:col-start-1 lg:row-span-2 lg:row-start-1">
@@ -1221,11 +1114,11 @@ export default function DemoPage() {
                     ) : liveConnected ? (
                       <StatusIndicator label="Live Rekognition" tone={isFlagged ? 'danger' : 'ok'} />
                     ) : (
-                      <StatusIndicator label={liveCheck ? 'Guided checks' : 'Starting live demo'} tone="warning" />
+                      <StatusIndicator label="Starting live demo" tone="warning" />
                     )}
                     <button
                       type="button"
-                      onClick={toggleLiveCamera}
+                      onClick={toggleCamera}
                       className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-border bg-surface-subtle hover:border-border-strong hover:text-danger text-xs font-semibold text-muted transition-colors cursor-pointer"
                     >
                       {cameraPaused ? <Camera className="w-3.5 h-3.5" /> : <CameraOff className="w-3.5 h-3.5" />}
@@ -1247,22 +1140,18 @@ export default function DemoPage() {
                 </div>
                 {cameraPaused ? (
                   <p role="status" className="mb-3 text-xs text-muted">
-                    Webcam scans are paused. Turn the camera back on to resume. The demo timer keeps running.
+                    Scans and the countdown are paused. Turn the camera back on to resume.
                   </p>
                 ) : trialMessage && <p role="status" className="mb-3 text-xs text-muted">{trialMessage}</p>}
                 {fullscreenMessage && <p role="status" className="mb-3 text-xs text-muted">{fullscreenMessage}</p>}
                 {error && <p role="alert" className="mb-3 text-xs text-danger">{error}</p>}
 
-                <div aria-live="polite">
-                  {recentAlerts.length > 0 && (
-                    <ul aria-label="Recent alerts" className="mb-3 space-y-1.5">
-                      {recentAlerts.map((alert) => (
-                        <li key={alert} className="flex items-center gap-2 rounded-lg border border-danger-border bg-danger-tint px-3 py-2 text-xs font-semibold text-danger">
-                          <AlertTriangle className="h-4 w-4 shrink-0" aria-hidden="true" />
-                          {alert} · Added to the report
-                        </li>
-                      ))}
-                    </ul>
+                <div role="status" aria-label="Latest alert" className="mb-3 flex h-9 items-center">
+                  {latestAlert && (
+                    <p className="flex w-full min-w-0 items-center gap-2 rounded-lg border border-danger-border bg-danger-tint px-3 py-2 text-xs font-semibold text-danger">
+                      <AlertTriangle className="h-4 w-4 shrink-0" aria-hidden="true" />
+                      <span className="truncate" title={`${latestAlert} · Added to the report`}>{latestAlert} · Added to the report</span>
+                    </p>
                   )}
                 </div>
 
@@ -1291,7 +1180,7 @@ export default function DemoPage() {
 
                   <div className="text-right">
                     <div className="text-[11px] font-medium text-muted">
-                      {liveCheck ? 'Guide time remaining' : 'Time Remaining'}
+                      Time Remaining
                     </div>
                     <div
                       className={`font-mono text-xs font-bold tabular-nums mt-0.5 ${
@@ -1550,7 +1439,7 @@ export default function DemoPage() {
               <AlertTriangle className="mb-4 h-6 w-6 text-danger" aria-hidden="true" />
               <h2 id="demo-warning-title" className="text-lg font-bold">{activeWarning?.title}</h2>
               <p id="demo-warning-details" className="mt-2 text-sm leading-relaxed text-muted">{activeWarning?.message}</p>
-              <TactileButton variant="primary" size="md" onClick={dismissBrowserWarning} className="mt-5 w-full sm:w-auto">
+              <TactileButton variant="primary" size="md" onClick={continueDemo} className="mt-5 w-full sm:w-auto">
                 Continue Demo
               </TactileButton>
             </dialog>
