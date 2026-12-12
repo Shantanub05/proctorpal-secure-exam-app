@@ -262,20 +262,36 @@ describe('ProctorService', () => {
   });
 
   it('reports the later reset when the daily and monthly scan limits are both reached', async () => {
-    const now = new Date('2026-12-12T09:00:00.000Z');
+    const now = new Date('2026-12-13T09:00:00.000Z');
     mockPrismaService.rekognitionQuota.findMany
-      .mockResolvedValueOnce([{ key: 'day:2026-12-12', used: 200 }])
-      .mockResolvedValueOnce([{ key: 'day:2026-12-12', used: 200 }, { key: 'month:2026-12', used: 2000 }]);
+      .mockResolvedValueOnce([{ key: 'day:2026-12-13', used: 200 }])
+      .mockResolvedValueOnce([{ key: 'day:2026-12-13', used: 200 }, { key: 'month:2026-12', used: 2000 }]);
 
-    await expect(getLiveScanResetAt(prisma, now)).resolves.toBe('2026-12-13T00:00:00.000Z');
+    await expect(getLiveScanResetAt(prisma, now)).resolves.toBe('2026-12-14T00:00:00.000Z');
     await expect(getLiveScanResetAt(prisma, now)).resolves.toBe('2027-01-01T00:00:00.000Z');
     expect(reserveRekognitionScan).not.toHaveBeenCalled();
     expect(mockSendRekognition).not.toHaveBeenCalled();
   });
 
+  it('allows one extra demo on December 12 and restores the daily cap at midnight IST', async () => {
+    mockPrismaService.rekognitionQuota.findMany
+      .mockResolvedValueOnce([{ key: 'day:2026-12-12', used: 228 }])
+      .mockResolvedValueOnce([{ key: 'day:2026-12-12', used: 230 }])
+      .mockResolvedValueOnce([{ key: 'day:2026-12-12', used: 200 }])
+      .mockResolvedValueOnce([{ key: 'day:2026-12-13', used: 200 }]);
+
+    const beforeMidnight = new Date('2026-12-12T18:29:59.999Z');
+    await expect(getLiveScanResetAt(prisma, beforeMidnight)).resolves.toBeUndefined();
+    await expect(getLiveScanResetAt(prisma, beforeMidnight)).resolves.toBe('2026-12-13T00:00:00.000Z');
+    await expect(getLiveScanResetAt(prisma, new Date('2026-12-12T18:30:00.000Z')))
+      .resolves.toBe('2026-12-13T00:00:00.000Z');
+    await expect(getLiveScanResetAt(prisma, new Date('2026-12-13T09:00:00.000Z')))
+      .resolves.toBe('2026-12-14T00:00:00.000Z');
+  });
+
   it('reports the reset before issuing a demo token or reserving a scan', async () => {
     const today = new Date().toISOString().slice(0, 10);
-    mockPrismaService.rekognitionQuota.findMany.mockResolvedValue([{ key: `day:${today}`, used: 200 }]);
+    mockPrismaService.rekognitionQuota.findMany.mockResolvedValue([{ key: `day:${today}`, used: 230 }]);
     const sign = jest.spyOn(jwtService, 'signAsync');
 
     const availability = await service.getDemoAvailability();

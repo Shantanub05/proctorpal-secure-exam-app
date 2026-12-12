@@ -8,14 +8,18 @@ export const TRIAL_INTERVAL_MS = 3_000;
 const CALLS_PER_SCAN = 2;
 const DAILY_SCANS = 100;
 const MONTHLY_SCANS = 1_000;
+const EXTRA_DEMO_DAY = '2026-12-12';
+const EXTRA_DEMO_EXPIRES_AT = Date.parse(`${EXTRA_DEMO_DAY}T18:30:00Z`); // Midnight in India.
 
 function sharedScanBuckets(now: Date) {
   const date = now.toISOString();
+  const day = date.slice(0, 10);
   const year = now.getUTCFullYear();
   const month = now.getUTCMonth();
+  const extraScans = day === EXTRA_DEMO_DAY && now.getTime() < EXTRA_DEMO_EXPIRES_AT ? TRIAL_SCANS : 0;
   return [
     { key: `month:${date.slice(0, 7)}`, scans: MONTHLY_SCANS, resetAt: new Date(Date.UTC(year, month + 1, 1)) },
-    { key: `day:${date.slice(0, 10)}`, scans: DAILY_SCANS, resetAt: new Date(Date.UTC(year, month, now.getUTCDate() + 1)) },
+    { key: `day:${day}`, scans: DAILY_SCANS + extraScans, resetAt: new Date(Date.UTC(year, month, now.getUTCDate() + 1)) },
   ];
 }
 
