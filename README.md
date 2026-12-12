@@ -87,10 +87,11 @@ copy the images you want to keep with their original object keys.
 
 ## Live Rekognition
 
-The public demo starts in browser-only simulation. Set `REKOGNITION_ENABLED=true`
-and configure AWS credentials on the backend to allow an opt-in, one-minute live
-demo trial and live exam checks. The AWS principal needs `rekognition:DetectFaces`
-and `rekognition:DetectLabels` in the configured region.
+Set `REKOGNITION_ENABLED=true` and configure AWS credentials on the backend to
+enable the opt-in live demo and live exam checks. The AWS principal needs
+`rekognition:DetectFaces` and `rekognition:DetectLabels` in the configured region.
+When live scanning is unavailable, the demo explains why and shows any scans
+that completed.
 
 The backend reserves two API calls per frame in PostgreSQL before sending either
 request. Demo and exam traffic share limits of 100 live frames per UTC day and

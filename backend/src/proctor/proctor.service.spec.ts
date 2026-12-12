@@ -228,8 +228,13 @@ describe('ProctorService', () => {
     const disabled = new ProctorService(prisma, new ConfigService(), gateway, jwtService);
     mockPrismaService.examSession.findUnique.mockResolvedValueOnce(mockSession);
 
-    await expect(service.analyzeDemoFrame('image')).resolves.toMatchObject({ mode: 'simulation' });
-    await expect(disabled.startDemoTrial()).resolves.toMatchObject({ mode: 'simulation' });
+    await expect(service.analyzeDemoFrame('image')).resolves.toEqual({
+      mode: 'unavailable',
+      status: 'UNAVAILABLE',
+      reason: 'opt-in',
+      details: { warning: 'Start the live demo before scanning.' },
+    });
+    await expect(disabled.startDemoTrial()).resolves.toMatchObject({ mode: 'unavailable' });
     await expect(disabled.analyzeFrame('session-uuid', 'image', 'candidate-uuid'))
       .resolves.toMatchObject({ status: 'UNAVAILABLE', reason: 'disabled' });
     expect(reserveRekognitionScan).not.toHaveBeenCalled();
@@ -243,10 +248,10 @@ describe('ProctorService', () => {
     jest.mocked(reserveRekognitionScan).mockResolvedValue('limit');
 
     await expect(service.analyzeDemoFrame('image', 'invalid-token'))
-      .resolves.toMatchObject({ mode: 'simulation', reason: 'expired' });
+      .resolves.toMatchObject({ mode: 'unavailable', reason: 'expired' });
     expect(reserveRekognitionScan).not.toHaveBeenCalled();
     await expect(service.analyzeDemoFrame('image', trial.token))
-      .resolves.toMatchObject({ mode: 'simulation', reason: 'limit' });
+      .resolves.toMatchObject({ mode: 'unavailable', reason: 'limit' });
     await expect(service.analyzeFrame('session-uuid', 'image', 'candidate-uuid'))
       .resolves.toMatchObject({ status: 'UNAVAILABLE', reason: 'limit' });
     expect(mockSendRekognition).not.toHaveBeenCalled();
@@ -262,6 +267,18 @@ describe('ProctorService', () => {
       .resolves.toMatchObject({ mode: 'live', status: 'OK' });
     expect(reserveRekognitionScan).toHaveBeenCalledWith(prisma, expect.any(String));
     expect(mockSendRekognition).toHaveBeenCalledTimes(2);
+  });
+
+  it('reports a failed live trial scan without returning a detection result', async () => {
+    const trial = await service.startDemoTrial();
+    mockSendRekognition.mockRejectedValue(new Error('Rekognition request failed'));
+
+    await expect(service.analyzeDemoFrame('image', trial.token)).resolves.toEqual({
+      mode: 'unavailable',
+      status: 'UNAVAILABLE',
+      reason: 'error',
+      details: { warning: 'Live proctoring is temporarily unavailable.' },
+    });
   });
 
   it('fails closed when the quota database is unavailable', async () => {

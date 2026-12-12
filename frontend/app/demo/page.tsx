@@ -50,18 +50,20 @@ interface DemoProctorDetails {
   yaw: number;
   pitch: number;
   detectedLabels: string[];
-  warning?: string;
 }
 
 interface DemoProctorResult {
-  mode: 'live' | 'simulation';
-  reason?: string;
+  mode: 'live';
   status: 'OK' | 'FLAGGED';
   violations: string[];
   details: DemoProctorDetails;
 }
 
-type TrialStatus = 'idle' | 'starting' | 'live' | 'ended';
+interface UnavailableDemoFrame {
+  mode: 'unavailable';
+  reason: string;
+  details: { warning: string };
+}
 
 type FullscreenDocument = Document & {
   webkitFullscreenElement?: Element;
@@ -167,7 +169,7 @@ function formatTimeNow(): string {
 export default function DemoPage() {
   const isClient = useIsClient();
 
-  // Step: 1 (Consent), 2 (Baseline Capture), 3 (Active Exam Sandbox), 4 (Summary Report)
+  // Step: 1 (Consent), 2 (Camera Preview), 3 (Live Demo), 4 (Report)
   const [step, setStep] = useState<1 | 2 | 3 | 4>(1);
   const logIdRef = useRef(1);
 
@@ -178,9 +180,6 @@ export default function DemoPage() {
   const [error, setError] = useState('');
 
   const webcamRef = useRef<Webcam>(null);
-
-  const [registeredFace, setRegisteredFace] =
-    useState<DemoProctorDetails | null>(null);
 
   const [currentQuestion, setCurrentQuestion] = useState(0);
   const [selectedAnswers, setSelectedAnswers] = useState<
@@ -204,13 +203,12 @@ export default function DemoPage() {
   const [scanCount, setScanCount] = useState(0);
   const [journal, setJournal] = useState<JournalEntry[]>([]);
   const [flaggedFrames, setFlaggedFrames] = useState<FlaggedFrame[]>([]);
-  const [reportMessage, setReportMessage] = useState('');
+  const [trialOutcome, setTrialOutcome] = useState<{ message: string; complete: boolean } | null>(null);
 
-  const [trialStatus, setTrialStatus] = useState<TrialStatus>('idle');
+  const [liveConnected, setLiveConnected] = useState(false);
   const [trialMessage, setTrialMessage] = useState('');
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [fullscreenMessage, setFullscreenMessage] = useState('');
-  const trialRequested = trialStatus === 'starting' || trialStatus === 'live';
   const finishedRef = useRef(false);
   const consoleContainerRef = useRef<HTMLDivElement>(null);
 
@@ -248,7 +246,7 @@ export default function DemoPage() {
     stopCameraStream();
     exitDemoFullscreen();
     setExamFinished(true);
-    addLog('Mock exam sheet submitted. Summarizing journal logs...', 'info');
+    addLog('Demo ended. Preparing the report.', 'info');
     setStep(4);
   }, [addLog, stopCameraStream]);
 
@@ -392,7 +390,7 @@ export default function DemoPage() {
   }, [sessionDuration, step, examFinished, addLog, handleFinishExam]);
 
   useEffect(() => {
-    if (step !== 3 || examFinished || !trialRequested) return;
+    if (step !== 3 || examFinished) return;
 
     const controller = new AbortController();
     let token: string | undefined;
@@ -400,18 +398,13 @@ export default function DemoPage() {
     let nextScan: ReturnType<typeof setTimeout>;
     let expiry: ReturnType<typeof setTimeout>;
 
-    const endTrial = (message: string, showReport = false) => {
+    const endTrial = (message: string, complete = false) => {
       controller.abort();
       clearTimeout(nextScan);
       clearTimeout(expiry);
-      setTrialStatus(token ? 'ended' : 'idle');
       setLiveResults(null);
-      setTrialMessage(message);
-      addLog(message, 'info');
-      if (showReport) {
-        setReportMessage(message);
-        handleFinishExam();
-      }
+      setTrialOutcome({ message, complete });
+      handleFinishExam();
     };
 
     const scan = async () => {
@@ -437,17 +430,14 @@ export default function DemoPage() {
           const trial = (await response.json()) as { token?: string; warning?: string };
           if (controller.signal.aborted) return;
           if (!trial.token) {
-            endTrial(trial.warning || 'Live scanning is unavailable. Simulation is active.');
+            endTrial(trial.warning || 'Live scanning is unavailable. Try again later.');
             return;
           }
 
           token = trial.token;
           clearTimeout(expiry);
-          expiry = setTimeout(() => endTrial(
-            'The live trial reached its time limit.',
-            true,
-          ), TRIAL_DURATION_MS);
-          setTrialStatus('live');
+          expiry = setTimeout(() => endTrial('The live trial reached its time limit.'), TRIAL_DURATION_MS);
+          setLiveConnected(true);
           setTrialMessage('Sending the first live scan…');
           addLog('Live AWS Rekognition trial started.', 'info');
         }
@@ -460,15 +450,13 @@ export default function DemoPage() {
           signal: controller.signal,
         });
         if (!response.ok) throw new Error('Live scan failed');
-        const result = (await response.json()) as DemoProctorResult;
+        const result = (await response.json()) as DemoProctorResult | UnavailableDemoFrame;
         if (controller.signal.aborted) return;
         if (result.mode !== 'live') {
           if (result.reason === 'interval') {
             nextScan = setTimeout(scan, CAMERA_CHECK_MS);
-          } else if (result.reason === 'limit' || result.reason === 'expired') {
-            endTrial(result.details.warning || 'The live trial ended.', true);
           } else {
-            endTrial(`${result.details.warning || 'Live scanning is unavailable.'} Simulation resumed.`);
+            endTrial(result.details.warning || 'Live scanning is unavailable.');
           }
           return;
         }
@@ -501,7 +489,7 @@ export default function DemoPage() {
       } catch {
         if (!controller.signal.aborted) {
           endTrial(token
-            ? 'The live scan failed. Simulation resumed.'
+            ? 'The live scan failed. Try again to start a new session.'
             : 'Could not reach live proctoring. Check your connection and try again.');
         }
       }
@@ -514,7 +502,7 @@ export default function DemoPage() {
       clearTimeout(nextScan);
       clearTimeout(expiry);
     };
-  }, [step, examFinished, trialRequested, addLog, handleFinishExam]);
+  }, [step, examFinished, addLog, handleFinishExam]);
 
   const handleRequestCamera = async () => {
     setIsRequestingPermission(true);
@@ -537,21 +525,15 @@ export default function DemoPage() {
     }
   };
 
-  const startDemo = (live: boolean) => {
-    if (!webcamRef.current?.getScreenshot()) {
+  const startDemo = () => {
+    if ((webcamRef.current?.video?.readyState ?? 0) < HTMLMediaElement.HAVE_CURRENT_DATA) {
       setError('Wait for the camera preview before continuing.');
       return;
     }
 
     setError('');
-    setRegisteredFace({ faceCount: 1, yaw: 0, pitch: 0, detectedLabels: [] });
     void enterFullscreen();
-    if (live) {
-      setTrialStatus('starting');
-      setTrialMessage('Waiting for the camera to produce a frame…');
-    } else {
-      addLog('Camera preview checked locally. Simulation started.', 'info');
-    }
+    setTrialMessage('Waiting for the camera to produce a frame…');
     setStep(3);
   };
 
@@ -576,17 +558,16 @@ export default function DemoPage() {
     finishedRef.current = false;
     exitDemoFullscreen();
     setFullscreenMessage('');
-    setTrialStatus('idle');
+    setLiveConnected(false);
     setTrialMessage('');
     setExamFinished(false);
     setShowFocusWarning(false);
     setShowCameraStep(false);
-    setRegisteredFace(null);
     setSessionDuration(0);
     setScanCount(0);
     setJournal([]);
     setFlaggedFrames([]);
-    setReportMessage('');
+    setTrialOutcome(null);
     setLiveResults(null);
     setError('');
     setStep(1);
@@ -598,14 +579,14 @@ export default function DemoPage() {
     finishedRef.current = false;
     exitDemoFullscreen();
     setFullscreenMessage('');
-    setTrialStatus('idle');
+    setLiveConnected(false);
     setTrialMessage('');
     logIdRef.current = 1;
     setStep(1);
     setShowCameraStep(false);
     setDemoConsented(false);
+    setShowFocusWarning(false);
     setError('');
-    setRegisteredFace(null);
     setSelectedAnswers({});
     setCurrentQuestion(0);
     setLogs([
@@ -618,7 +599,7 @@ export default function DemoPage() {
     ]);
     setJournal([]);
     setFlaggedFrames([]);
-    setReportMessage('');
+    setTrialOutcome(null);
     setSessionDuration(0);
     setScanCount(0);
     setLiveResults(null);
@@ -628,14 +609,12 @@ export default function DemoPage() {
   const handleExportReport = () => {
     const payload = {
       exportedAt: new Date().toISOString(),
-      integrityScore: calculateIntegrityScore(),
+      integrityScore: scanCount > 0 ? calculateIntegrityScore() : null,
       durationSeconds: sessionDuration,
       scansRun: scanCount,
       flaggedFrameCount: flaggedFrames.length,
       questionsAnswered: Object.keys(selectedAnswers).length,
       totalQuestions: MOCK_QUESTIONS.length,
-      baselineMode: 'simulation',
-      registeredBaseline: registeredFace,
       violationsJournal: journal,
     };
     const blob = new Blob([JSON.stringify(payload, null, 2)], {
@@ -673,8 +652,8 @@ export default function DemoPage() {
 
   const stepLabels = [
     { num: 1, label: 'Consent' },
-    { num: 2, label: 'Baseline' },
-    { num: 3, label: 'Live Sandbox' },
+    { num: 2, label: 'Camera' },
+    { num: 3, label: 'Live Demo' },
     { num: 4, label: 'Report' },
   ] as const;
 
@@ -686,7 +665,7 @@ export default function DemoPage() {
       <div className="border-b border-border bg-surface">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 py-3 flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-2.5">
-            <StatusIndicator label="Interactive AI Sandbox" tone="live" pulse />
+            <StatusIndicator label="Live Proctoring Demo" tone="live" pulse />
             <span className="hidden sm:inline text-xs text-muted">
               Transient frame analysis · No imagery persisted
             </span>
@@ -740,8 +719,7 @@ export default function DemoPage() {
                     Camera Consent Check
                   </h1>
                   <p className="text-sm text-muted leading-relaxed mb-5">
-                    Try a simulated proctoring session with your camera preview
-                    and optional live webcam analysis.
+                    Try a short assessment with live webcam checks.
                   </p>
 
                   <div className="rounded-xl bg-surface-subtle border border-border p-4 mb-5">
@@ -749,10 +727,9 @@ export default function DemoPage() {
                       Camera privacy
                     </div>
                     <p className="text-xs text-muted leading-relaxed">
-                      Simulation keeps webcam frames in your browser. If you start
-                      a live trial, ProctorPal sends up to {MAX_DEMO_SCANS} frames
-                      to AWS Rekognition. Flagged frames stay in this browser
-                      for the session report.
+                      Starting the live demo sends up to {MAX_DEMO_SCANS} webcam
+                      frames to AWS Rekognition. Flagged frames stay in this
+                      browser for the session report.
                     </p>
                   </div>
 
@@ -879,7 +856,7 @@ export default function DemoPage() {
           </motion.div>
         )}
 
-        {/* ══════════ STEP 2: FACIAL BASELINE REGISTRATION ══════════ */}
+        {/* ══════════ STEP 2: CAMERA PREVIEW ══════════ */}
         {step === 2 && (
           <motion.div
             key="step-2"
@@ -890,11 +867,10 @@ export default function DemoPage() {
           >
             <SurfaceCard className="p-6 sm:p-8 flex flex-col items-center">
               <h1 className="text-2xl font-bold tracking-tight text-foreground mb-2 text-center">
-                Align Face Reference
+                Camera Preview
               </h1>
               <p className="text-xs sm:text-sm text-muted text-center max-w-sm leading-relaxed mb-6">
-                Center your face in the camera preview, then choose how to
-                start the demo.
+                Center your face in the preview before starting the live demo.
               </p>
 
               <div className="w-full aspect-[4/3] rounded-xl border border-border-strong bg-telemetry-bg overflow-hidden relative flex items-center justify-center mb-6">
@@ -929,7 +905,7 @@ export default function DemoPage() {
               <TactileButton
                 variant="primary"
                 size="lg"
-                onClick={() => startDemo(true)}
+                onClick={startDemo}
                 className="w-full"
               >
                 <Camera className="w-4 h-4" />
@@ -938,15 +914,6 @@ export default function DemoPage() {
               <p className="mt-2 text-center text-xs text-muted">
                 Opens fullscreen and scans about every three seconds. The report opens after {MAX_DEMO_SCANS} scans.
               </p>
-              <TactileButton
-                variant="secondary"
-                size="md"
-                onClick={() => startDemo(false)}
-                className="w-full mt-3"
-              >
-                <span>Start Simulation</span>
-              </TactileButton>
-
               <TactileButton
                 variant="secondary"
                 size="md"
@@ -975,10 +942,10 @@ export default function DemoPage() {
                   </div>
 
                   <div className="flex items-center gap-2">
-                    {trialStatus === 'live' ? (
+                    {liveConnected ? (
                       <StatusIndicator label="Live Rekognition" tone={isFlagged ? 'danger' : 'ok'} />
                     ) : (
-                      <StatusIndicator label={trialStatus === 'starting' ? 'Starting live demo' : 'Simulation'} tone="warning" />
+                      <StatusIndicator label="Starting live demo" tone="warning" />
                     )}
                     <button
                       type="button"
@@ -991,21 +958,13 @@ export default function DemoPage() {
                   </div>
                 </div>
 
-                <div className="mb-3 flex flex-wrap gap-2">
-                  {trialStatus === 'idle' && !examFinished && (
-                    <TactileButton variant="secondary" size="md" onClick={() => startDemo(true)}>
-                      Start Live Demo
-                    </TactileButton>
-                  )}
-                  {!isFullscreen && (
+                {!isFullscreen && (
+                  <div className="mb-3">
                     <TactileButton variant="secondary" size="md" onClick={enterFullscreen}>
                       <Maximize className="w-4 h-4" />
                       Enter Fullscreen
                     </TactileButton>
-                  )}
-                </div>
-                {trialStatus === 'idle' && (
-                  <p className="mb-3 text-xs text-muted">The live demo sends up to {MAX_DEMO_SCANS} webcam frames to AWS Rekognition.</p>
+                  </div>
                 )}
                 {trialMessage && <p role="status" className="mb-3 text-xs text-muted">{trialMessage}</p>}
                 {fullscreenMessage && <p role="status" className="mb-3 text-xs text-muted">{fullscreenMessage}</p>}
@@ -1098,7 +1057,7 @@ export default function DemoPage() {
                                 : 'bg-slate-950/85 text-emerald-300 border-emerald-500/40'
                             }`}
                           >
-                            {isFlagged ? 'FLAGGED' : liveResults ? 'NO VIOLATION' : trialRequested ? 'AWAITING SCAN' : 'SIMULATION'}
+                            {isFlagged ? 'FLAGGED' : liveResults ? 'NO VIOLATION' : 'AWAITING SCAN'}
                           </span>
                         </div>
                       </motion.div>
@@ -1168,7 +1127,7 @@ export default function DemoPage() {
                         Section 1 · Proctoring Integration Basics
                       </span>
                       <h2 className="text-lg font-bold text-foreground mt-1.5">
-                        Mock Assessment Session
+                        Demo Assessment
                       </h2>
                     </div>
                     <div className="text-right">
@@ -1338,8 +1297,10 @@ export default function DemoPage() {
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-border pb-5 mb-6">
                 <div>
                   <StatusIndicator
-                    label="Demo Session Complete"
-                    tone="ok"
+                    label={trialOutcome && !trialOutcome.complete
+                      ? (scanCount ? 'Demo Ended Early' : 'Live Demo Unavailable')
+                      : 'Demo Session Complete'}
+                    tone={trialOutcome && !trialOutcome.complete ? 'warning' : 'ok'}
                     className="mb-2"
                   />
                   <h1 className="text-2xl font-bold tracking-tight text-foreground">
@@ -1354,10 +1315,10 @@ export default function DemoPage() {
                     </span>
                     <span
                       className={`font-mono text-xl font-bold tabular-nums ${
-                        integrityScore > 60 ? 'text-success' : 'text-danger'
+                        !scanCount ? 'text-muted' : integrityScore > 60 ? 'text-success' : 'text-danger'
                       }`}
                     >
-                      {integrityScore}%
+                      {scanCount > 0 ? `${integrityScore}%` : '—'}
                     </span>
                   </div>
                   <div className="w-px h-8 bg-border" />
@@ -1373,7 +1334,7 @@ export default function DemoPage() {
               </div>
 
               <div className="space-y-6">
-                {reportMessage && <p role="status" className="text-sm text-muted">{reportMessage}</p>}
+                {trialOutcome && <p role="status" className="text-sm text-muted">{trialOutcome.message}</p>}
                 <div>
                   <h2 className="text-xs font-bold uppercase tracking-wider text-muted-subtle mb-2.5">
                     Metrics Summary
@@ -1452,7 +1413,9 @@ export default function DemoPage() {
                     </button>
                   </div>
 
-                  {journal.length === 0 ? (
+                  {journal.length === 0 && scanCount === 0 ? (
+                    <p className="rounded-xl border border-border p-4 text-sm text-muted">No live scans completed.</p>
+                  ) : journal.length === 0 ? (
                     <div className="bg-success-tint border border-success-border rounded-xl p-6 text-center text-success flex flex-col items-center gap-1.5">
                       <ShieldCheck className="w-7 h-7" />
                       <span className="text-sm font-bold">
@@ -1501,7 +1464,7 @@ export default function DemoPage() {
                   className="flex-1"
                 >
                   <RotateCcw className="w-4 h-4" />
-                  <span>Retry Live Sandbox</span>
+                  <span>Restart Live Demo</span>
                 </TactileButton>
 
                 <Link

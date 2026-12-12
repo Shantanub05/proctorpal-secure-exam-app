@@ -280,7 +280,7 @@ export class ProctorService {
   }
 
   async startDemoTrial() {
-    if (!this.rekognitionEnabled) return { mode: 'simulation', warning: LIVE_DISABLED };
+    if (!this.rekognitionEnabled) return { mode: 'unavailable', warning: LIVE_DISABLED };
     const token = await this.jwtService.signAsync({}, {
       secret: this.trialSecret,
       subject: randomUUID(),
@@ -290,19 +290,18 @@ export class ProctorService {
     return { mode: 'live', token };
   }
 
-  private simulatedDemoFrame(reason: string, warning: string) {
+  private unavailableDemoFrame(reason: string, warning: string) {
     return {
-      mode: 'simulation',
-      status: 'OK',
+      mode: 'unavailable',
+      status: 'UNAVAILABLE',
       reason,
-      violations: [],
-      details: { faceCount: 1, yaw: 0, pitch: 0, detectedLabels: [], warning },
+      details: { warning },
     };
   }
 
   async analyzeDemoFrame(base64Image: string, trialToken?: string) {
-    if (!this.rekognitionEnabled) return this.simulatedDemoFrame('disabled', LIVE_DISABLED);
-    if (!trialToken) return this.simulatedDemoFrame('opt-in', 'Simulation is active.');
+    if (!this.rekognitionEnabled) return this.unavailableDemoFrame('disabled', LIVE_DISABLED);
+    if (!trialToken) return this.unavailableDemoFrame('opt-in', 'Start the live demo before scanning.');
     let trialId: string;
     try {
       const claims = await this.jwtService.verifyAsync<{ sub: string }>(trialToken, {
@@ -311,7 +310,7 @@ export class ProctorService {
       });
       trialId = claims.sub;
     } catch {
-      return this.simulatedDemoFrame('expired', 'The live trial has ended.');
+      return this.unavailableDemoFrame('expired', 'The live trial has ended.');
     }
 
     const cleanBase64 = base64Image.replace(/^data:image\/\w+;base64,/, '');
@@ -322,7 +321,7 @@ export class ProctorService {
     let headPoseViolation = '';
 
     const scan = await this.scanWithRekognition(imageBuffer, trialId);
-    if (!scan.ok) return this.simulatedDemoFrame(scan.reason, scan.warning);
+    if (!scan.ok) return this.unavailableDemoFrame(scan.reason, scan.warning);
     const { faceRes, labelRes } = scan;
     const faceCount = faceRes.FaceDetails?.length || 0;
     let yaw = 0;
